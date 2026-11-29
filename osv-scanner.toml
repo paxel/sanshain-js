@@ -138,3 +138,12 @@ effectiveUntil = 2027-02-18
 reason = """isexe is under the Blue Oak Model License 1.0.0, permissive, in the release that \
 `which` asks for, with which cmake-js looks for the compiler. Installed for the fuzz run \
 only. eslint uses an older release under ISC beside it."""
+
+[[PackageOverrides]]
+name = "graceful-fs"
+ecosystem = "npm"
+license.ignore = true
+effectiveUntil = 2027-02-18
+reason = """graceful-fs is under the Blue Oak Model License 1.0.0 from 4.2.12 on, a permissive \
+licence that asks only for the licence text or a link to it to travel with copies. It comes \
+through jest and the fuzzing tools and is installed for the tests only."""
