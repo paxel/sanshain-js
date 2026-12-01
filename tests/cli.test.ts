@@ -153,6 +153,86 @@ describe('the origin of a provide', () => {
   });
 });
 
+describe('the git branch of a provide', () => {
+  const BRANCH_VARIABLES = [
+    'SANSHAIN_BRANCH',
+    'GITHUB_HEAD_REF',
+    'GITHUB_REF_NAME',
+    'GITHUB_BASE_REF',
+    'CI_MERGE_REQUEST_SOURCE_BRANCH_NAME',
+    'CI_COMMIT_REF_NAME',
+    'CI_MERGE_REQUEST_TARGET_BRANCH_NAME',
+    'CHANGE_BRANCH',
+    'BRANCH_NAME',
+    'CHANGE_TARGET',
+  ];
+  const provide = async (args: string[]) => {
+    const config = writeProject(
+      'sanshainUrl: http://localhost:3000\nserviceName: svc\nprovide:\n  file: openapi.yaml\n',
+      { 'openapi.yaml': 'openapi: 3.0.3\ninfo:\n  version: 1.0.0\n' },
+    );
+    const run = await runCli(['-c', config, ...args, 'provide'], (axios) => {
+      axios.post.mockResolvedValue({ status: 202, data: PROVIDE_OK, headers: {} });
+    });
+    expect(run.exitCode).toBeUndefined();
+    return nthCall(run.axios.post, 0)[1];
+  };
+
+  beforeEach(() => {
+    for (const name of BRANCH_VARIABLES) Reflect.deleteProperty(process.env, name);
+  });
+
+  it('sends --branch and the runner target branch', async () => {
+    process.env.SANSHAIN_BRANCH = 'from-env';
+    process.env.GITHUB_BASE_REF = 'main';
+    const payload = await provide(['--branch', 'feature/x']);
+    expect(payload.git_branch).toBe('feature/x');
+    expect(payload.git_target_branch).toBe('main');
+  });
+
+  it("reads the branch from the HEAD file of the working directory's repository, not the one holding sanshain.yaml", async () => {
+    fs.mkdirSync(path.join(projectDir, '.git'));
+    fs.writeFileSync(path.join(projectDir, '.git', 'HEAD'), 'ref: refs/heads/from-head\n');
+    fs.mkdirSync(path.join(workDir, '.git'));
+    fs.writeFileSync(path.join(workDir, '.git', 'HEAD'), 'ref: refs/heads/working-directory\n');
+    const payload = await provide([]);
+    expect(payload.git_branch).toBe('working-directory');
+    expect('git_target_branch' in payload).toBe(false);
+  });
+
+  it('sends no branch outside a repository', async () => {
+    const payload = await provide([]);
+    expect('git_branch' in payload).toBe(false);
+  });
+});
+
+describe('the require-set hash of a require', () => {
+  it('goes with every require of the run, single and bundle', async () => {
+    const config = writeProject(
+      'sanshainUrl: http://localhost:3000\nserviceName: client\nrequires:\n' +
+        '  - serviceName: orders\n    version: 2.5.0\n    outputDirectory: out\n' +
+        '    endpoints:\n      - method: GET\n        path: /orders\n' +
+        '  - serviceName: billing\n    version: 1.0.0\n    outputDirectory: out\n' +
+        '    endpoints:\n      - method: POST\n        path: /invoices\n      - method: GET\n        path: /invoices\n',
+    );
+    const run = await runCli(['-c', config, 'require', '--dry-run'], (axios) => {
+      axios.get.mockResolvedValue({ status: 200, data: 'yaml', headers: {} });
+      axios.post.mockResolvedValue({ status: 200, data: 'yaml', headers: {} });
+    });
+    expect(run.exitCode).toBeUndefined();
+    const hash = crypto
+      .createHash('sha256')
+      .update(
+        'billing\topenapi\t1.0.0\tGET\t/invoices\n' +
+          'billing\topenapi\t1.0.0\tPOST\t/invoices\n' +
+          'orders\topenapi\t2.5.0\tGET\t/orders\n',
+      )
+      .digest('hex');
+    expect(nthCall(run.axios.get, 0)[1].params.requires_hash).toBe(hash);
+    expect(nthCall(run.axios.post, 0)[1].requires_hash).toBe(hash);
+  });
+});
+
 describe('an older service refusing the origin', () => {
   it('repeats the provide without it and warns', async () => {
     const saved = { ...process.env };

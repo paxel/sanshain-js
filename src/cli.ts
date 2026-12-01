@@ -4,8 +4,10 @@ import {
   configBaseDir,
   envFlag,
   fillAnnotations,
+  gitHead,
   loadConfig,
   parseSet,
+  requiresHash,
   resolveOrigin,
   resolveStability,
   resolveStreamWithWarning,
@@ -44,6 +46,7 @@ interface GlobalOptions {
   changeUrl?: string;
   tickets?: string;
   note?: string;
+  branch?: string;
   set?: Map<string, string>;
 }
 
@@ -217,6 +220,10 @@ program
   .option('--tickets <ids>', 'ticket ids this build closes, comma-separated (also: SANSHAIN_TICKETS)')
   .option('--note <text>', 'one line of intent for this provide (also: SANSHAIN_NOTE)')
   .option(
+    '--branch <name>',
+    "the git branch this build was built from (also: SANSHAIN_BRANCH; default: the runner's own variable, else the repository's git HEAD)",
+  )
+  .option(
     '--set <NAME=value>',
     'fill the {{NAME}} placeholders of the annotations in sanshain.yaml; repeatable (also: SANSHAIN_SET_NAME)',
     collectSet,
@@ -239,7 +246,9 @@ program
       const url = textOr(globalOptions.url, config.sanshainUrl);
       const token = textOr(globalOptions.token, process.env.SANSHAIN_TOKEN);
       const insecure = globalOptions.insecure;
-      const origin = resolveOrigin(globalOptions);
+      // The last resort for the branch: the HEAD file of the repository the command runs in, the
+      // build's checkout. A path given on the command line never reaches a file read.
+      const origin = resolveOrigin(globalOptions, process.env, () => gitHead(process.cwd()));
 
       const strict = Boolean(config.strict);
       // The stream first: autoGa makes a provide GA on a build that declares one.
@@ -486,6 +495,8 @@ program
       // The client sends only the system ones on a require.
       const annotations = annotationsFor(config, strict);
       const baseDir = configBaseDir(globalOptions.config);
+      // The whole section's hash, the same on every call of this run.
+      const hash = requiresHash(config.requires);
 
       for (const req of config.requires) {
         const outputDir = path.resolve(baseDir, req.outputDirectory);
@@ -528,6 +539,7 @@ program
                 stream,
                 req.format,
                 annotations,
+                hash,
               ),
             );
 
@@ -571,6 +583,7 @@ program
                   ...(req.apiType === undefined ? {} : { api_type: req.apiType }),
                   ...stream,
                   annotations,
+                  ...(hash === undefined ? {} : { requires_hash: hash }),
                 },
                 config.compression,
                 cachedEtag,
