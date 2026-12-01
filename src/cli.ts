@@ -246,8 +246,9 @@ program
       const url = textOr(globalOptions.url, config.sanshainUrl);
       const token = textOr(globalOptions.token, process.env.SANSHAIN_TOKEN);
       const insecure = globalOptions.insecure;
-      // The last resort for the branch: the HEAD file of the repository holding sanshain.yaml.
-      const origin = resolveOrigin(globalOptions, process.env, () => gitHead(configBaseDir(globalOptions.config)));
+      // The last resort for the branch: the HEAD file of the repository the command runs in, the
+      // build's checkout. A path given on the command line never reaches a file read.
+      const origin = resolveOrigin(globalOptions, process.env, () => gitHead(process.cwd()));
 
       const strict = Boolean(config.strict);
       // The stream first: autoGa makes a provide GA on a build that declares one.

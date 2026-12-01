@@ -190,13 +190,13 @@ describe('the git branch of a provide', () => {
     expect(payload.git_target_branch).toBe('main');
   });
 
-  it("reads the branch from the HEAD file of the repository holding sanshain.yaml, not the working directory's", async () => {
+  it("reads the branch from the HEAD file of the working directory's repository, not the one holding sanshain.yaml", async () => {
     fs.mkdirSync(path.join(projectDir, '.git'));
     fs.writeFileSync(path.join(projectDir, '.git', 'HEAD'), 'ref: refs/heads/from-head\n');
     fs.mkdirSync(path.join(workDir, '.git'));
     fs.writeFileSync(path.join(workDir, '.git', 'HEAD'), 'ref: refs/heads/working-directory\n');
     const payload = await provide([]);
-    expect(payload.git_branch).toBe('from-head');
+    expect(payload.git_branch).toBe('working-directory');
     expect('git_target_branch' in payload).toBe(false);
   });
 
