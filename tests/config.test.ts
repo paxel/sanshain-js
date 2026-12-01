@@ -926,6 +926,33 @@ describe('requiresHash (the require-set hash)', () => {
     );
   });
 
+  it('hashes the requires as written in sanshain.yaml: an unquoted version 1.10 is not 1.1', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sanshain-hash-'));
+    const hashOf = (version: string, method = 'GET') => {
+      const file = path.join(dir, 'sanshain.yaml');
+      fs.writeFileSync(
+        file,
+        'sanshainUrl: http://localhost:3000\nserviceName: client\nrequires:\n' +
+          `  - serviceName: 42\n    version: ${version}\n    outputDirectory: out\n` +
+          `    endpoints:\n      - method: ${method}\n        path: 7\n`,
+      );
+      const config = loadConfig(file);
+      return { hash: requiresHash(config.requires), req: config.requires?.[0] };
+    };
+    try {
+      const unquoted = hashOf('1.10');
+      expect(unquoted.req?.version).toBe('1.10');
+      expect(unquoted.req?.serviceName).toBe('42');
+      expect(unquoted.req?.endpoints[0]?.path).toBe('7');
+      expect(unquoted.hash).toBe(hashOf('"1.10"').hash);
+      expect(unquoted.hash).not.toBe(hashOf('1.1').hash);
+      expect(unquoted.hash).toBe(createHash('sha256').update('42\topenapi\t1.10\tGET\t7\n').digest('hex'));
+      expect(hashOf('2.0', 'true').req?.endpoints[0]?.method).toBe('true');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('gives no hash for a section without endpoints', () => {
     expect(requiresHash()).toBeUndefined();
     expect(requiresHash([])).toBeUndefined();

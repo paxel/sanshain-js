@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { load, CORE_SCHEMA, mergeTag } from 'js-yaml';
+import { load, CORE_SCHEMA, FAILSAFE_SCHEMA, mergeTag } from 'js-yaml';
 import { Annotation, Stability, Stream, Origin } from './api';
 
 export interface EndpointConfig {
@@ -374,6 +374,7 @@ export function loadConfig(configPath = 'sanshain.yaml', bestEffort = false): Sa
     throw new Error(`${fullPath} must be a mapping of settings, such as sanshainUrl: <url>`);
   }
 
+  keepRequiresAsWritten(config, fileContents);
   applyEnvOverrides(config);
   // Order matters: removed fields fail by name first, then unknown fields get
   // the cat (so it shows even when a later validation error follows, e.g. a
@@ -437,6 +438,49 @@ function entryOf(value: unknown): Record<string, unknown> {
 }
 
 /** A value of sanshain.yaml as text, the way a message names it. */
+/** The fields of a require, and of its endpoints, that name what is required and go into the require-set hash. */
+const REQUIRE_TEXT_FIELDS = ['serviceName', 'apiType', 'version'];
+const ENDPOINT_TEXT_FIELDS = ['method', 'path'];
+
+/** Each field of `target` that YAML read as a number or a boolean, as `written` holds its text. */
+function keepText(target: unknown, written: unknown, fields: string[]): void {
+  if (!isObject(target) || !isObject(written)) return;
+  for (const name of fields) {
+    const value = target[name];
+    const text = written[name];
+    if ((typeof value === 'number' || typeof value === 'boolean') && typeof text === 'string') target[name] = text;
+  }
+}
+
+/**
+ * The requires as written in sanshain.yaml: an unquoted `version: 1.10` is the
+ * text 1.10, not the number 1.1, so the pinned version and the require-set hash
+ * are what the file says, the same in every Sanshain client. The file is read
+ * a second time with every scalar as text; a file that does not read that way
+ * keeps the values of the first reading.
+ */
+function keepRequiresAsWritten(config: Record<string, unknown>, fileContents: string): void {
+  if (!Array.isArray(config.requires)) return;
+  let written: unknown;
+  try {
+    written = load(fileContents, { schema: FAILSAFE_SCHEMA.withTags(mergeTag) });
+  } catch {
+    return;
+  }
+  const writtenRequires = isObject(written) ? written.requires : undefined;
+  if (!Array.isArray(writtenRequires)) return;
+  config.requires.forEach((req: unknown, index) => {
+    const writtenReq: unknown = writtenRequires[index];
+    keepText(req, writtenReq, REQUIRE_TEXT_FIELDS);
+    const endpoints = isObject(req) ? req.endpoints : undefined;
+    const writtenEndpoints = isObject(writtenReq) ? writtenReq.endpoints : undefined;
+    if (!Array.isArray(endpoints) || !Array.isArray(writtenEndpoints)) return;
+    endpoints.forEach((endpoint: unknown, at) => {
+      keepText(endpoint, writtenEndpoints[at], ENDPOINT_TEXT_FIELDS);
+    });
+  });
+}
+
 function shown(value: unknown): string {
   try {
     return String(value);
