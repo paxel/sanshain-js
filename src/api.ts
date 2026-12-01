@@ -27,8 +27,8 @@ function streamFields(stream?: Stream): { trunk?: boolean; tag?: string } {
 
 /**
  * What the pipeline knows about why a provide runs: where the build ran, the
- * pull or merge request behind it, the tickets it closes and one line of
- * intent. Sanshain stores it with the version (the latest provide that carries
+ * pull or merge request behind it, the tickets it closes, one line of intent,
+ * the git branch it was built from and the branch its change targets. Sanshain stores it with the version (the latest provide that carries
  * any of it wins; a byte-identical re-provide only fills an empty one). Every
  * field is absent when unknown — the server refuses explicit nulls.
  */
@@ -37,20 +37,31 @@ export interface Origin {
   change_url?: string;
   tickets?: string[];
   note?: string;
+  /** The git branch the build was built from; needs Sanshain Service 2.18.0. */
+  git_branch?: string;
+  /** The branch the build's pull or merge request targets; needs Sanshain Service 2.18.0. */
+  git_target_branch?: string;
 }
 
 const ORIGIN_FIELDS = ['build_url', 'change_url', 'tickets', 'note'] as const;
+
+/** The origin fields Sanshain Service 2.18.0 added. */
+const GIT_BRANCH_FIELDS = ['git_branch', 'git_target_branch'] as const;
 
 /** What every provide payload has in common, whatever document it carries. */
 type ProvideDraft = Origin & { annotations?: Annotation[] } & Record<string, unknown>;
 
 function hasOrigin(payload: ProvideDraft): boolean {
-  return ORIGIN_FIELDS.some((name) => name in payload);
+  return [...ORIGIN_FIELDS, ...GIT_BRANCH_FIELDS].some((name) => name in payload);
 }
 
-function withoutOrigin(payload: ProvideDraft): ProvideDraft {
-  const origin: readonly string[] = ORIGIN_FIELDS;
-  return Object.fromEntries(Object.entries(payload).filter(([name]) => !origin.includes(name)));
+function hasGitBranch(payload: ProvideDraft): boolean {
+  return GIT_BRANCH_FIELDS.some((name) => name in payload);
+}
+
+/** The payload without the given fields. */
+function without(payload: ProvideDraft, fields: readonly string[]): ProvideDraft {
+  return Object.fromEntries(Object.entries(payload).filter(([name]) => !fields.includes(name)));
 }
 
 /** `value || fallback` for text: an empty text counts as none. */
@@ -86,6 +97,25 @@ function bodyText(body: unknown): string {
 export function namesOriginField(body: unknown): boolean {
   const text = bodyText(body);
   return ORIGIN_FIELDS.some((field) => text.includes(`unknown field \`${field}\``));
+}
+
+/** Printed when an older service refused the git branches and the provide was repeated without them. */
+export const GIT_BRANCH_DROPPED_WARNING =
+  'Sanshain Service before 2.18.0 does not take the git branch; providing without it';
+
+/** Whether a 422 body names `git_branch` or `git_target_branch` as unknown (a service before 2.18.0). */
+export function namesGitBranchField(body: unknown): boolean {
+  const text = bodyText(body);
+  return GIT_BRANCH_FIELDS.some((field) => text.includes(`unknown field \`${field}\``));
+}
+
+/** Printed once per client when an older service refused the require-set hash and the call was repeated without it. */
+export const REQUIRES_HASH_DROPPED_WARNING =
+  'Sanshain Service before 2.18.0 does not take the require-set hash; requiring without it';
+
+/** Whether a refusal names `requires_hash` as the unknown field (a service before 2.18.0). */
+export function namesRequiresHashField(body: unknown): boolean {
+  return bodyText(body).includes('unknown field `requires_hash`');
 }
 
 /**
@@ -234,6 +264,8 @@ export interface RequireBundlePayload {
   tag?: string;
   /** The requiring Consumer's annotations; only the system ones are sent. */
   annotations?: Annotation[];
+  /** The hash of the Consumer's whole `requires` section (see requiresHash); needs Sanshain Service 2.18.0. */
+  requires_hash?: string;
 }
 
 /**
@@ -331,6 +363,8 @@ export class SanshainClient {
   private warnings: string[] = [];
   /** Set once the service refused annotations: later calls send none. */
   private annotationsRefused = false;
+  /** Set once the service refused the require-set hash: later requires send none. */
+  private requiresHashRefused = false;
 
   constructor(baseUrl: string, token?: string, insecure = false) {
     if (token !== undefined) this.token = token;
@@ -405,6 +439,29 @@ export class SanshainClient {
     if (!this.annotationsRefused) {
       this.annotationsRefused = true;
       console.warn(`⚠ ${ANNOTATIONS_DROPPED_WARNING}`);
+    }
+    return true;
+  }
+
+  /** The require-set hash a require may send: none once the service refused it. */
+  private requiresHashToSend(requiresHash: string | undefined): string | undefined {
+    return this.requiresHashRefused ? undefined : requiresHash;
+  }
+
+  /**
+   * Whether a failed require that sent the hash was an older service refusing
+   * it by name with the given status. From then on this client sends none; the
+   * first refusal prints the warning, a plain log line strict mode does not
+   * fail on.
+   */
+  private refusedRequiresHash(sent: string | undefined, error: unknown, status: number): boolean {
+    const response = failedResponse(error);
+    if (sent === undefined || response?.status !== status || !namesRequiresHashField(response.data)) {
+      return false;
+    }
+    if (!this.requiresHashRefused) {
+      this.requiresHashRefused = true;
+      console.warn(`⚠ ${REQUIRES_HASH_DROPPED_WARNING}`);
     }
     return true;
   }
@@ -653,17 +710,22 @@ export class SanshainClient {
       const refusal = failedResponse(error);
       this.collectWarnings(refusal);
       // An older service refuses a field it does not know by name, one field
-      // per answer: annotations before 2.13.0, the origin before 2.9.0. The
-      // provide must not fail for a fact the service cannot store, so it is
-      // repeated without that field; a 2.8 service refuses both, in either
-      // order. Annotations first: the refusal of a 2.9–2.12 service lists the
-      // origin fields among those it expects.
+      // per answer: the git branches before 2.18.0, annotations before 2.13.0,
+      // the origin before 2.9.0. The provide must not fail for a fact the
+      // service cannot store, so it is repeated without that field; an older
+      // service refuses several, in any order. Annotations first: the refusal
+      // of a 2.9–2.12 service lists the origin fields among those it expects.
+      // A refused git branch drops only the two branch fields.
       if (this.refusedAnnotations(payload.annotations, error, 422)) {
         return this.postProvide(url, payload, compression);
       }
+      if (refusal?.status === 422 && hasGitBranch(payload) && namesGitBranchField(refusal.data)) {
+        console.warn(`⚠ ${GIT_BRANCH_DROPPED_WARNING}`);
+        return this.postProvide(url, without(payload, GIT_BRANCH_FIELDS), compression);
+      }
       if (refusal?.status === 422 && hasOrigin(payload) && namesOriginField(refusal.data)) {
         console.warn("⚠ Sanshain Service before 2.9.0 does not take the build's origin; providing without it");
-        return this.postProvide(url, withoutOrigin(payload), compression);
+        return this.postProvide(url, without(payload, [...ORIGIN_FIELDS, ...GIT_BRANCH_FIELDS]), compression);
       }
       throw await this.translateError(error);
     }
@@ -686,6 +748,7 @@ export class SanshainClient {
     stream?: Stream,
     format?: RequireFormat,
     annotations?: Annotation[],
+    requiresHash?: string,
   ): Promise<RequireResult> {
     let url = '/require';
     const type = wireApiType(api_type);
@@ -698,6 +761,7 @@ export class SanshainClient {
     // Unlike the bundle, the single-endpoint require reads its stream from
     // the query string — and its annotations, as a JSON array.
     const sentAnnotations = this.annotationsToSend(annotations, false);
+    const sentHash = this.requiresHashToSend(requiresHash);
     const params = {
       consumername,
       producername,
@@ -708,6 +772,7 @@ export class SanshainClient {
       ...streamFields(stream),
       ...(format ? { format } : {}),
       ...(sentAnnotations.length > 0 ? { annotations: JSON.stringify(sentAnnotations) } : {}),
+      ...(sentHash === undefined ? {} : { requires_hash: sentHash }),
     };
 
     const headers: Record<string, string> = {};
@@ -728,10 +793,24 @@ export class SanshainClient {
       const refusal = failedResponse(error);
       this.collectWarnings(refusal);
       // A service before 2.13.0 refuses the unknown annotations parameter
-      // with 400 — checked before the format refusal, since it lists format
-      // among the fields it expects.
-      if (this.refusedAnnotations(sentAnnotations, error, 400)) {
-        return this.require(consumername, producername, version, path, method, dry_run, api_type, etag, stream, format);
+      // with 400, one before 2.18.0 the require-set hash — both checked before
+      // the format refusal, since it lists format among the fields it expects.
+      // The repeated call leaves out what was refused, through the client's state.
+      if (this.refusedAnnotations(sentAnnotations, error, 400) || this.refusedRequiresHash(sentHash, error, 400)) {
+        return this.require(
+          consumername,
+          producername,
+          version,
+          path,
+          method,
+          dry_run,
+          api_type,
+          etag,
+          stream,
+          format,
+          annotations,
+          requiresHash,
+        );
       }
       // A service older than 2.4.0 refuses the unknown query field with 400.
       if (format && refusal?.status === 400) {
@@ -761,10 +840,13 @@ export class SanshainClient {
     etag?: string,
     format?: RequireFormat,
   ): Promise<RequireResult> {
+    const { requires_hash: requiresHash, ...rest } = payload;
+    const sentHash = this.requiresHashToSend(requiresHash);
     const dataWithFallback = this.withAnnotations(
       {
-        ...payload,
+        ...rest,
         api_type: textOr(wireApiType(payload.api_type), 'openapi'),
+        ...(sentHash === undefined ? {} : { requires_hash: sentHash }),
       },
       false,
     );
@@ -795,7 +877,10 @@ export class SanshainClient {
       this.collectWarnings(response);
     } catch (error) {
       this.collectWarnings(failedResponse(error));
-      if (this.refusedAnnotations(dataWithFallback.annotations, error, 422)) {
+      if (
+        this.refusedAnnotations(dataWithFallback.annotations, error, 422) ||
+        this.refusedRequiresHash(dataWithFallback.requires_hash, error, 422)
+      ) {
         return this.requireBundle(payload, compression, etag, format);
       }
       throw await this.translateError(error);

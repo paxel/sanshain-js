@@ -1,5 +1,13 @@
 import axios from 'axios';
-import { SanshainClient, VersionConflictError, UnknownVersionError, AbsentEndpointError, warningsOf } from '../src/api';
+import {
+  SanshainClient,
+  VersionConflictError,
+  UnknownVersionError,
+  AbsentEndpointError,
+  GIT_BRANCH_DROPPED_WARNING,
+  REQUIRES_HASH_DROPPED_WARNING,
+  warningsOf,
+} from '../src/api';
 
 import http from 'http';
 import { MockedHttp, closed, listening, useRealHttp, nthCall } from './http';
@@ -361,5 +369,185 @@ describe('Sanshain-Warning collection', () => {
       mockedAxios.create.mockReset();
       await closed(server);
     }
+  });
+});
+
+describe('Fields of Sanshain Service 2.18.0 against an older service', () => {
+  const PROVIDED = JSON.stringify({
+    version: '1.0.0',
+    stability: 'snapshot',
+    content_hash: 'sha256:abc',
+    changes: { inserts: 0, updates: 0, deletes: 0 },
+  });
+  const HASH = '9ec074b7c58fcb5bf4dae1e12d285a617adf3310785b31d33ac4e0820afa35ca';
+  const refusal = (status: number, field: string) => ({
+    response: {
+      status,
+      data: `Failed to deserialize: unknown field \`${field}\`, expected one of \`format\`, \`build_url\`, \`note\``,
+      headers: {},
+    },
+  });
+  let client: SanshainClient;
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockedAxios.create.mockReturnValue(mockedAxios);
+    client = new SanshainClient('http://localhost:3000');
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    warn.mockRestore();
+  });
+
+  it('sends the git branches with the origin on a provide', async () => {
+    mockedAxios.post.mockResolvedValueOnce({ status: 202, data: PROVIDED, headers: {} });
+    await client.provide({
+      producername: 'p',
+      openapi_yaml: 'x',
+      stability: 'snapshot',
+      git_branch: 'feature',
+      git_target_branch: 'main',
+    });
+    expect(nthCall(mockedAxios.post, 0)[1]).toMatchObject({ git_branch: 'feature', git_target_branch: 'main' });
+  });
+
+  it.each(['git_branch', 'git_target_branch'])(
+    'repeats a provide refused for %s without the two branches only, and warns',
+    async (field) => {
+      mockedAxios.post
+        .mockRejectedValueOnce(refusal(422, field))
+        .mockResolvedValueOnce({ status: 202, data: PROVIDED, headers: {} });
+      const result = await client.provideAsyncApi({
+        producername: 'p',
+        asyncapi_yaml: 'x',
+        stability: 'snapshot',
+        note: 'why',
+        git_branch: 'feature',
+        git_target_branch: 'main',
+      });
+      expect(result?.version).toBe('1.0.0');
+      const again = nthCall(mockedAxios.post, 1)[1];
+      expect(again.note).toBe('why');
+      expect(again).not.toHaveProperty('git_branch');
+      expect(again).not.toHaveProperty('git_target_branch');
+      expect(warn).toHaveBeenCalledWith(`⚠ ${GIT_BRANCH_DROPPED_WARNING}`);
+    },
+  );
+
+  it('drops the branches with the rest of the origin for a service before 2.9.0', async () => {
+    mockedAxios.post
+      .mockRejectedValueOnce(refusal(422, 'note'))
+      .mockResolvedValueOnce({ status: 202, data: PROVIDED, headers: {} });
+    await client.provideProto({
+      producername: 'p',
+      proto_content: 'x',
+      stability: 'snapshot',
+      note: 'why',
+      git_branch: 'feature',
+    });
+    const again = nthCall(mockedAxios.post, 1)[1];
+    expect(again).not.toHaveProperty('note');
+    expect(again).not.toHaveProperty('git_branch');
+  });
+
+  it('does not take a branch refusal for a provide that sent no branch', async () => {
+    mockedAxios.post.mockRejectedValueOnce(refusal(422, 'git_branch'));
+    mockedAxios.get.mockRejectedValueOnce(new Error('no /version'));
+    await expect(client.provide({ producername: 'p', openapi_yaml: 'x', stability: 'snapshot' })).rejects.toThrow(
+      'status 422',
+    );
+    expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the require-set hash on a require and leaves it out for the run once refused, warning once', async () => {
+    mockedAxios.get
+      .mockRejectedValueOnce(refusal(400, 'requires_hash'))
+      .mockResolvedValue({ status: 200, data: 'yaml', headers: {} });
+    const first = await client.require(
+      'c',
+      'p',
+      '1.0.0',
+      '/x',
+      'GET',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [{ scope: 'system', name: 'team', value: 'a' }],
+      HASH,
+    );
+    expect(first.content).toBe('yaml');
+    await client.require(
+      'c',
+      'p',
+      '1.0.0',
+      '/y',
+      'GET',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      HASH,
+    );
+    expect(nthCall(mockedAxios.get, 0)[1].params.requires_hash).toBe(HASH);
+    const again = nthCall(mockedAxios.get, 1)[1].params;
+    expect(again).not.toHaveProperty('requires_hash');
+    expect(again.annotations).toBe(JSON.stringify([{ scope: 'system', name: 'team', value: 'a' }]));
+    expect(nthCall(mockedAxios.get, 2)[1].params).not.toHaveProperty('requires_hash');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(`⚠ ${REQUIRES_HASH_DROPPED_WARNING}`);
+  });
+
+  it('takes a hash refusal that lists format for the hash, not for format', async () => {
+    mockedAxios.get
+      .mockRejectedValueOnce(refusal(400, 'requires_hash'))
+      .mockResolvedValue({ status: 200, data: 'openapi: 3.0.3\n', headers: {} });
+    const result = await client.require(
+      'c',
+      'p',
+      '1.0.0',
+      'orders',
+      'SUB',
+      false,
+      'asyncapi',
+      undefined,
+      undefined,
+      'openapi',
+      undefined,
+      HASH,
+    );
+    expect(result.content).toBe('openapi: 3.0.3\n');
+    expect(mockedAxios.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends the require-set hash in the bundle body and repeats a refused bundle without it', async () => {
+    mockedAxios.post
+      .mockRejectedValueOnce(refusal(422, 'requires_hash'))
+      .mockResolvedValue({ status: 200, data: 'bundle', headers: {} });
+    const payload = {
+      consumername: 'c',
+      producername: 'p',
+      version: '1.0.0',
+      endpoints: [{ path: '/x', method: 'GET' }],
+      requires_hash: HASH,
+    };
+    expect((await client.requireBundle(payload)).content).toBe('bundle');
+    await client.requireBundle(payload);
+    expect(nthCall(mockedAxios.post, 0)[1].requires_hash).toBe(HASH);
+    expect(nthCall(mockedAxios.post, 1)[1]).not.toHaveProperty('requires_hash');
+    expect(nthCall(mockedAxios.post, 2)[1]).not.toHaveProperty('requires_hash');
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not take a hash refusal for a call that sent no hash', async () => {
+    mockedAxios.get.mockRejectedValueOnce(refusal(400, 'requires_hash'));
+    mockedAxios.get.mockRejectedValueOnce(new Error('no /version'));
+    await expect(client.require('c', 'p', '1.0.0', '/x', 'GET')).rejects.toThrow('status 400');
+    expect(warn).not.toHaveBeenCalled();
   });
 });

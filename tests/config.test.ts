@@ -1,13 +1,18 @@
 import {
+  RequireConfig,
   UnknownFieldsError,
   envFlag,
+  gitHead,
   loadConfig,
+  requiresHash,
   resolveOrigin,
   resolveStability,
   resolveStream,
   streamDeclared,
 } from '../src/config';
+import { createHash } from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 describe('Configuration parsing', () => {
@@ -759,5 +764,171 @@ describe('Origin resolution (why this build provides)', () => {
         { GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'a/b', GITHUB_REF: 'refs/heads/main' },
       ),
     ).toEqual({});
+  });
+});
+
+describe('The git branch of the origin', () => {
+  const none = () => undefined;
+
+  it('prefers --branch over SANSHAIN_BRANCH over the runner over git HEAD, trimmed', () => {
+    const env = { SANSHAIN_BRANCH: ' env ', GITHUB_REF_NAME: 'runner' };
+    const head = () => 'head';
+    expect(resolveOrigin({ branch: ' opt ' }, env, head).git_branch).toBe('opt');
+    expect(resolveOrigin({ branch: ' ' }, env, head).git_branch).toBe('env');
+    expect(resolveOrigin({}, { GITHUB_REF_NAME: 'runner' }, head).git_branch).toBe('runner');
+    expect(resolveOrigin({}, {}, head).git_branch).toBe('head');
+  });
+
+  it('asks git HEAD only when nothing else names a branch', () => {
+    const head = jest.fn(() => 'head');
+    resolveOrigin({}, { CI_COMMIT_REF_NAME: 'main' }, head);
+    expect(head).not.toHaveBeenCalled();
+    expect(resolveOrigin({}, {}, () => ' ')).toEqual({});
+  });
+
+  it.each([
+    [{ GITHUB_HEAD_REF: 'feature', GITHUB_REF_NAME: '42/merge' }, 'feature'],
+    [{ GITHUB_HEAD_REF: '', GITHUB_REF_NAME: 'main' }, 'main'],
+    [{ CI_MERGE_REQUEST_SOURCE_BRANCH_NAME: 'feature', CI_COMMIT_REF_NAME: 'refs/merge' }, 'feature'],
+    [{ CI_COMMIT_REF_NAME: 'main' }, 'main'],
+    [{ CHANGE_BRANCH: 'feature', BRANCH_NAME: 'PR-7' }, 'feature'],
+    [{ BRANCH_NAME: 'main' }, 'main'],
+  ])('reads the source branch from the runner: %p', (env, branch) => {
+    expect(resolveOrigin({}, env, none).git_branch).toBe(branch);
+  });
+
+  it.each([
+    [{ GITHUB_BASE_REF: 'main' }, 'main'],
+    [{ CI_MERGE_REQUEST_TARGET_BRANCH_NAME: 'develop' }, 'develop'],
+    [{ CHANGE_TARGET: 'release' }, 'release'],
+  ])('reads the target branch from the runner alone: %p', (env, target) => {
+    expect(resolveOrigin({ branch: 'feature' }, env, none)).toEqual({
+      git_branch: 'feature',
+      git_target_branch: target,
+    });
+  });
+
+  it('has no target branch outside a pull or merge request, and reads no git by default', () => {
+    expect(resolveOrigin({}, { GITHUB_REF_NAME: 'main' })).toEqual({ git_branch: 'main' });
+    expect(resolveOrigin({}, {})).toEqual({});
+  });
+});
+
+describe('gitHead (the branch from the repository HEAD file)', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'sanshain-git-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function write(file: string, content: string): void {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), content);
+  }
+
+  it('reads the branch of HEAD, walking up from a sub directory', () => {
+    write('.git/HEAD', 'ref: refs/heads/feature/x\n');
+    fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+    expect(gitHead(root)).toBe('feature/x');
+    expect(gitHead(path.join(root, 'a', 'b'))).toBe('feature/x');
+  });
+
+  it('follows the gitdir line of a .git file, relative or absolute', () => {
+    write('main/.git/worktrees/wt/HEAD', 'ref: refs/heads/linked\r\n');
+    write('wt/.git', 'gitdir: ../main/.git/worktrees/wt\n');
+    expect(gitHead(path.join(root, 'wt'))).toBe('linked');
+    write('sub/.git', `gitdir: ${path.join(root, 'main', '.git', 'worktrees', 'wt')}\n`);
+    expect(gitHead(path.join(root, 'sub'))).toBe('linked');
+  });
+
+  it('gives no branch for a detached HEAD, an empty name, a broken .git file or an unreadable HEAD', () => {
+    write('detached/.git/HEAD', '0123456789abcdef0123456789abcdef01234567\n');
+    expect(gitHead(path.join(root, 'detached'))).toBeUndefined();
+    write('empty/.git/HEAD', 'ref: refs/heads/ \n');
+    expect(gitHead(path.join(root, 'empty'))).toBeUndefined();
+    write('broken/.git', 'not a gitdir line\n');
+    expect(gitHead(path.join(root, 'broken'))).toBeUndefined();
+    write('missing/.git', 'gitdir: nowhere\n');
+    expect(gitHead(path.join(root, 'missing'))).toBeUndefined();
+    fs.mkdirSync(path.join(root, 'nohead', '.git'), { recursive: true });
+    expect(gitHead(path.join(root, 'nohead'))).toBeUndefined();
+  });
+
+  it('gives no branch outside a repository', () => {
+    // The file system root holds no repository in any build of this client.
+    expect(gitHead(path.parse(root).root)).toBeUndefined();
+  });
+});
+
+describe('requiresHash (the require-set hash)', () => {
+  const req = (fields: Partial<RequireConfig>): RequireConfig => ({
+    serviceName: 'orders',
+    version: '2.5.0',
+    outputDirectory: 'out',
+    endpoints: [{ method: 'GET', path: '/orders' }],
+    ...fields,
+  });
+
+  it('gives the test vector of the service', () => {
+    const requires = [
+      req({}),
+      req({ serviceName: 'billing', version: '1.0.0', endpoints: [{ method: 'POST', path: '/invoices' }] }),
+    ];
+    expect(requiresHash(requires)).toBe('9ec074b7c58fcb5bf4dae1e12d285a617adf3310785b31d33ac4e0820afa35ca');
+    expect(requiresHash(requires)).toBe(
+      createHash('sha256')
+        .update('billing\topenapi\t1.0.0\tPOST\t/invoices\norders\topenapi\t2.5.0\tGET\t/orders\n')
+        .digest('hex'),
+    );
+  });
+
+  it('does not depend on order, repeats, outputDirectory, format or the case of an openapi method', () => {
+    const base = requiresHash([req({}), req({ serviceName: 'billing' })]);
+    expect(
+      requiresHash([
+        req({ serviceName: 'billing', outputDirectory: 'elsewhere', apiType: 'openapi' }),
+        req({ endpoints: [{ method: 'get', path: '/orders' }] }),
+        req({}),
+      ]),
+    ).toBe(base);
+  });
+
+  it('writes grpc as proto, keeps a non-openapi method and the version as written', () => {
+    const proto = req({ apiType: 'proto', endpoints: [{ method: 'Get', path: 'orders.Orders' }] });
+    expect(requiresHash([req({ apiType: 'grpc', endpoints: [{ method: 'Get', path: 'orders.Orders' }] })])).toBe(
+      requiresHash([proto]),
+    );
+    expect(requiresHash([proto])).not.toBe(
+      requiresHash([req({ apiType: 'proto', endpoints: [{ method: 'GET', path: 'orders.Orders' }] })]),
+    );
+    expect(requiresHash([req({ version: 'v2' })])).not.toBe(requiresHash([req({ version: '2.0.0' })]));
+    expect(requiresHash([req({ apiType: 'asyncapi', format: 'openapi' })])).toBe(
+      requiresHash([req({ apiType: 'asyncapi' })]),
+    );
+  });
+
+  it('sorts by UTF-8 bytes, not by UTF-16 code units', () => {
+    // U+FB00 sorts after U+1F600 in UTF-16 (0xFB00 > 0xD83D) but before it in UTF-8 (EF < F0).
+    const ligature = 'svc\topenapi\t1\tGET\t/\uFB00\n';
+    const emoji = 'svc\topenapi\t1\tGET\t/\u{1F600}\n';
+    const endpoints = [
+      { method: 'GET', path: '/\u{1F600}' },
+      { method: 'GET', path: '/\uFB00' },
+    ];
+    expect(requiresHash([req({ serviceName: 'svc', version: '1', endpoints })])).toBe(
+      createHash('sha256')
+        .update(Buffer.from(ligature + emoji, 'utf8'))
+        .digest('hex'),
+    );
+  });
+
+  it('gives no hash for a section without endpoints', () => {
+    expect(requiresHash()).toBeUndefined();
+    expect(requiresHash([])).toBeUndefined();
+    expect(requiresHash([req({ endpoints: [] })])).toBeUndefined();
   });
 });

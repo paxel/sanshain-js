@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { load, CORE_SCHEMA, mergeTag } from 'js-yaml';
@@ -121,20 +122,91 @@ function runnerChangeUrl(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 /**
+ * The source branch the runner names: on GitHub Actions GITHUB_HEAD_REF for a
+ * pull request, else GITHUB_REF_NAME; on GitLab CI the merge request's
+ * CI_MERGE_REQUEST_SOURCE_BRANCH_NAME, else CI_COMMIT_REF_NAME; on Jenkins
+ * CHANGE_BRANCH, else BRANCH_NAME.
+ */
+function runnerBranch(env: NodeJS.ProcessEnv): string | undefined {
+  return firstOf(
+    env.GITHUB_HEAD_REF,
+    env.GITHUB_REF_NAME,
+    env.CI_MERGE_REQUEST_SOURCE_BRANCH_NAME,
+    env.CI_COMMIT_REF_NAME,
+    env.CHANGE_BRANCH,
+    env.BRANCH_NAME,
+  );
+}
+
+/** The branch a pull or merge request targets, from the runner's own variables. */
+function runnerTargetBranch(env: NodeJS.ProcessEnv): string | undefined {
+  return firstOf(env.GITHUB_BASE_REF, env.CI_MERGE_REQUEST_TARGET_BRANCH_NAME, env.CHANGE_TARGET);
+}
+
+/** The first line of a file, trimmed. */
+function firstLine(file: string): string {
+  return (fs.readFileSync(file, 'utf8').split('\n', 1)[0] ?? '').trim();
+}
+
+/** The branch HEAD of a git directory names; undefined for a detached HEAD. */
+function branchIn(gitDir: string): string | undefined {
+  const head = firstLine(path.join(gitDir, 'HEAD'));
+  return head.startsWith('ref: refs/heads/') ? firstOf(head.slice('ref: refs/heads/'.length)) : undefined;
+}
+
+/**
+ * The branch git has checked out in a directory, read from HEAD in the
+ * repository's git directory: the last resort for the source branch of a
+ * provide. The directory or the closest parent that holds `.git` is the work
+ * tree; a `.git` file (a linked work tree, a submodule) names the git
+ * directory in its `gitdir:` line. No git program runs. A detached HEAD, a
+ * directory outside a repository or an unreadable file give undefined,
+ * without a warning.
+ */
+export function gitHead(directory: string): string | undefined {
+  try {
+    let dir = path.resolve(directory);
+    for (;;) {
+      const dotGit = path.join(dir, '.git');
+      const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
+      if (stat?.isDirectory()) return branchIn(dotGit);
+      if (stat?.isFile()) {
+        const line = firstLine(dotGit);
+        return line.startsWith('gitdir:')
+          ? branchIn(path.resolve(dir, line.slice('gitdir:'.length).trim()))
+          : undefined;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) return undefined;
+      dir = parent;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Resolve the origin of this build: an explicit option first, then
- * SANSHAIN_BUILD_URL / SANSHAIN_CHANGE_URL / SANSHAIN_TICKETS / SANSHAIN_NOTE,
- * and for the build and change URL the runner's own variables. Tickets and the
- * note are human intent and never come from the runner. Nothing is read from git.
- * Only the fields that are known are present.
+ * SANSHAIN_BUILD_URL / SANSHAIN_CHANGE_URL / SANSHAIN_TICKETS / SANSHAIN_NOTE /
+ * SANSHAIN_BRANCH, and for the build and change URL and the branch the
+ * runner's own variables. Tickets and the note are human intent and never come
+ * from the runner. Git is read only for the source branch, and only as the
+ * last resort: `gitHead` is asked when nothing else names one (the command
+ * passes the HEAD file of the project's repository; by default it is not
+ * read). The target branch comes from the runner alone. Only the fields that
+ * are known are present.
  */
 export function resolveOrigin(
-  options: { buildUrl?: string; changeUrl?: string; tickets?: string; note?: string } = {},
+  options: { buildUrl?: string; changeUrl?: string; tickets?: string; note?: string; branch?: string } = {},
   env: NodeJS.ProcessEnv = process.env,
+  gitHeadBranch: () => string | undefined = () => undefined,
 ): Origin {
   const origin: Origin = {};
   const buildUrl = firstOf(options.buildUrl, env.SANSHAIN_BUILD_URL, runnerBuildUrl(env));
   const changeUrl = firstOf(options.changeUrl, env.SANSHAIN_CHANGE_URL, runnerChangeUrl(env));
   const note = firstOf(options.note, env.SANSHAIN_NOTE);
+  const branch = firstOf(options.branch, env.SANSHAIN_BRANCH, runnerBranch(env)) ?? firstOf(gitHeadBranch());
+  const targetBranch = runnerTargetBranch(env);
   const tickets: string[] = [];
   for (const raw of (firstOf(options.tickets, env.SANSHAIN_TICKETS) ?? '').split(',')) {
     const id = raw.trim();
@@ -144,7 +216,40 @@ export function resolveOrigin(
   if (changeUrl) origin.change_url = changeUrl;
   if (tickets.length) origin.tickets = tickets;
   if (note) origin.note = note;
+  if (branch) origin.git_branch = branch;
+  if (targetBranch) origin.git_target_branch = targetBranch;
   return origin;
+}
+
+/** A require's apiType as the require-set hash writes it: lower case, `grpc` as `proto`, `openapi` when unset. */
+function canonicalApiType(apiType?: string): string {
+  const type = (apiType ?? 'openapi').toLowerCase();
+  return type === 'grpc' ? 'proto' : type;
+}
+
+/**
+ * The hash of a `requires` section, which Sanshain Service 2.18.0 numbers the
+ * Consumer's require-set versions by. One line per endpoint: serviceName,
+ * apiType, version, method (upper case for openapi, as written otherwise) and
+ * path, joined by a tab and ended by a newline; outputDirectory and format are
+ * left out. The lines are sorted by their UTF-8 bytes, a repeated line counts
+ * once, and the hash is the SHA-256 of them as 64 lower-case hex digits.
+ * Undefined for a section without endpoints.
+ */
+export function requiresHash(requires: RequireConfig[] = []): string | undefined {
+  const lines = new Map<string, Buffer>();
+  for (const req of requires) {
+    const apiType = canonicalApiType(req.apiType);
+    for (const endpoint of req.endpoints) {
+      const method = apiType === 'openapi' ? endpoint.method.toUpperCase() : endpoint.method;
+      const line = `${req.serviceName}\t${apiType}\t${req.version}\t${method}\t${endpoint.path}\n`;
+      lines.set(line, Buffer.from(line, 'utf8'));
+    }
+  }
+  if (lines.size === 0) return undefined;
+  const sha256 = createHash('sha256');
+  for (const bytes of [...lines.values()].sort((a, b) => Buffer.compare(a, b))) sha256.update(bytes);
+  return sha256.digest('hex');
 }
 
 /** The environment variables that fill annotation placeholders: SANSHAIN_SET_ID fills {{ID}} when no --set ID=… does. */
