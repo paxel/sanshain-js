@@ -307,6 +307,41 @@ export class AbsentEndpointError extends Error {
   }
 }
 
+/** A newer version a require could move to (sanjs-1012). */
+export interface UpgradeProposal {
+  producer: string;
+  version: string;
+  upgrade: string;
+}
+
+/** One endpoint as the upgrade plan names it. */
+export interface PlannedEndpoint {
+  method: string;
+  path: string;
+}
+
+/** A required endpoint that moves to its replacement. */
+export interface PlannedReplacement extends PlannedEndpoint {
+  replaced_by: PlannedEndpoint;
+}
+
+/** What one require can move to (Sanshain Service 2.20.0). */
+export interface PlannedUpgrade {
+  producername: string;
+  version: string;
+  found: boolean;
+  upgrade: string | null;
+  replaced: PlannedReplacement[];
+}
+
+/** One require of sanshain.yaml in an upgrade plan request. */
+export interface PlanRequire {
+  producername: string;
+  api_type: string;
+  version: string;
+  endpoints: PlannedEndpoint[];
+}
+
 /** `PUT /catalog/{systemname}` — the system's Backstage catalog-info.yaml. */
 export interface CatalogPushPayload {
   catalog_info_yaml: string;
@@ -376,6 +411,7 @@ export class SanshainClient {
   private oldServerMessage: string | null = null;
   private serverVersion: string | null = null;
   private warnings: string[] = [];
+  private upgrades: UpgradeProposal[] = [];
   /** Set once the service refused annotations: later calls send none. */
   private annotationsRefused = false;
   /** Set once the service refused the require-set hash: later requires send none. */
@@ -413,6 +449,48 @@ export class SanshainClient {
    * did not record a call in a graph (an unknown tag, an unreadable catalog
    * file); the call itself still succeeded.
    */
+  /**
+   * The X-Sanshain-Upgrade proposals of requires since the last call
+   * (sanjs-1012): a newer version none of the required endpoints breaks in.
+   */
+  takeUpgrades(): UpgradeProposal[] {
+    const taken = this.upgrades;
+    this.upgrades = [];
+    return taken;
+  }
+
+  private noteUpgrade(response: AxiosResponse<unknown>, producer: string, version: string): void {
+    const upgrade = field(response.headers, 'x-sanshain-upgrade');
+    if (typeof upgrade === 'string' && upgrade.trim()) {
+      this.upgrades.push({ producer, version, upgrade: upgrade.trim() });
+    }
+  }
+
+  /**
+   * Sanshain Service 2.20.0's upgrade plan: per require the newest version none
+   * of its endpoints breaks in, and the replacements to follow. Records
+   * nothing. Null when the service has no upgrade plan.
+   */
+  async upgradePlan(requires: PlanRequire[]): Promise<PlannedUpgrade[] | null> {
+    let response: AxiosResponse<unknown>;
+    try {
+      response = await this.axiosInstance.post<unknown>(
+        '/upgrade-plan',
+        { requires },
+        {
+          headers: { 'Content-Type': 'application/json' },
+        },
+      );
+      this.collectWarnings(response);
+    } catch (error) {
+      this.collectWarnings(failedResponse(error));
+      if (failedResponse(error)?.status === 404) return null;
+      throw await this.translateError(error);
+    }
+    const answer = parseServerJson(await this.decodeBody(response)) as { plan?: PlannedUpgrade[] };
+    return answer.plan ?? [];
+  }
+
   takeWarnings(): string[] {
     const taken = this.warnings;
     this.warnings = [];
@@ -848,6 +926,7 @@ export class SanshainClient {
       throw await this.translateError(error);
     }
 
+    this.noteUpgrade(response, producername, version);
     return this.checkFormat(await this.toRequireResult(response), format);
   }
 
@@ -908,6 +987,7 @@ export class SanshainClient {
       throw await this.translateError(error);
     }
 
+    this.noteUpgrade(response, payload.producername, payload.version);
     return this.checkFormat(await this.toRequireResult(response), format);
   }
 

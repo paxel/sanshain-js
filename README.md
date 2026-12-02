@@ -47,6 +47,7 @@ With `SANSHAIN_URL` and `SANSHAIN_TOKEN` in the environment:
 npx sanshain provide          # snapshot (the default)
 npx sanshain provide --ga     # immutable GA, from the release pipeline
 npx sanshain require          # writes src/generated/auth/auth-service.yaml
+npx sanshain upgrade          # moves the pins in sanshain.yaml; review the diff, commit it
 ```
 
 A `"prebuild": "sanshain require"` script in `package.json` fetches the pinned snippets before every `npm run build`. In GitHub Actions:
