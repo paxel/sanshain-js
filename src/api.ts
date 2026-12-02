@@ -113,6 +113,15 @@ export function namesGitBranchField(body: unknown): boolean {
 export const REQUIRES_HASH_DROPPED_WARNING =
   'Sanshain Service before 2.18.0 does not take the require-set hash; requiring without it';
 
+/** What a client says when a service before 2.20.0 refuses the catalog push's Sanshain tag. */
+export const CATALOG_TAG_DROPPED_WARNING =
+  'Sanshain Service before 2.20.0 does not take the catalog tag; pushed without it';
+
+/** Whether a refusal names `tag` as the unknown field (a service before 2.20.0). */
+export function namesTagField(body: unknown): boolean {
+  return bodyText(body).includes('unknown field `tag`');
+}
+
 /** Whether a refusal names `requires_hash` as the unknown field (a service before 2.18.0). */
 export function namesRequiresHashField(body: unknown): boolean {
   return bodyText(body).includes('unknown field `requires_hash`');
@@ -301,8 +310,14 @@ export class AbsentEndpointError extends Error {
 /** `PUT /catalog/{systemname}` — the system's Backstage catalog-info.yaml. */
 export interface CatalogPushPayload {
   catalog_info_yaml: string;
-  /** Only on a trunk build; absent otherwise. Never a tag: the server refuses unknown fields. */
+  /** Only on a trunk build; absent otherwise. */
   trunk?: boolean;
+  /**
+   * The build's Sanshain tag: Sanshain Service 2.20.0 keeps the push in that
+   * sanshain-branch. An older service refuses the field, and the push goes
+   * again without it.
+   */
+  tag?: string;
   /** The system's annotations, system scope only; omitted when none. */
   annotations?: Annotation[];
 }
@@ -653,6 +668,7 @@ export class SanshainClient {
   ): Promise<CatalogPushResponse> {
     const draft: CatalogPushPayload = { catalog_info_yaml: catalogInfoYaml };
     if (stream?.trunk) draft.trunk = true;
+    if (stream?.tag && !stream.trunk) draft.tag = stream.tag;
     if (annotations) draft.annotations = annotations;
     const payload = this.withAnnotations(draft, false);
 
@@ -673,6 +689,12 @@ export class SanshainClient {
       this.collectWarnings(failedResponse(error));
       if (this.refusedAnnotations(payload.annotations, error, 422)) {
         return this.pushCatalog(systemname, catalogInfoYaml, stream, compression);
+      }
+      const refused = failedResponse(error);
+      if (payload.tag && refused?.status === 422 && namesTagField(refused.data)) {
+        // A plain log line, as for annotations: strict mode does not fail on it.
+        console.warn(`⚠ ${CATALOG_TAG_DROPPED_WARNING}`);
+        return this.pushCatalog(systemname, catalogInfoYaml, undefined, compression, annotations);
       }
       if (failedResponse(error)?.status === 404) {
         await this.diagnoseOldServer();

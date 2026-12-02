@@ -1135,7 +1135,7 @@ describe('catalog', () => {
     expect(nthCall(run.axios.put, 0)[1]).toEqual({ catalog_info_yaml: CATALOG, trunk: true });
   });
 
-  it('a tag build sends neither trunk nor tag', async () => {
+  it('a tag build sends its Sanshain tag', async () => {
     const config = writeProject(yaml(), { 'backstage/catalog-info.yaml': CATALOG });
 
     const run = await runCli(['-c', config, '--tag', 'R1', 'catalog'], (axios) =>
@@ -1143,7 +1143,7 @@ describe('catalog', () => {
     );
 
     expect(run.exitCode).toBeUndefined();
-    expect(nthCall(run.axios.put, 0)[1]).toEqual({ catalog_info_yaml: CATALOG });
+    expect(nthCall(run.axios.put, 0)[1]).toEqual({ catalog_info_yaml: CATALOG, tag: 'R1' });
   });
 
   it('URL-encodes the service name', async () => {

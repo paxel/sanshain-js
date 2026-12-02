@@ -255,6 +255,37 @@ describe('Sanshain-Warning collection', () => {
     expect((await client.pushCatalog('s', 'x')).recorded).toBe(false);
   });
 
+  it('a tagged catalog push sends its Sanshain tag, and drops it for a service before 2.20.0', async () => {
+    jest.clearAllMocks();
+    mockedAxios.create.mockReturnValue(mockedAxios);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const client = new SanshainClient('http://localhost:3000');
+    mockedAxios.put
+      .mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: 'Failed to deserialize the JSON body into the target type: unknown field `tag`, expected one of `catalog_info_yaml`, `trunk`',
+          headers: {},
+        },
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: JSON.stringify({ system: 's', trunk: false, resources: [] }),
+        headers: {},
+      });
+
+    const pushed = await client.pushCatalog('s', 'x', { tag: 'release-7' });
+
+    expect(pushed.recorded).toBe(true);
+    expect(nthCall(mockedAxios.put, 0)[1]).toEqual({ catalog_info_yaml: 'x', tag: 'release-7' });
+    expect(nthCall(mockedAxios.put, 1)[1]).toEqual({ catalog_info_yaml: 'x' });
+    expect(warn).toHaveBeenCalledWith(
+      '⚠ Sanshain Service before 2.20.0 does not take the catalog tag; pushed without it',
+    );
+    expect(client.takeWarnings()).toEqual([]);
+    warn.mockRestore();
+  });
+
   describe('text from the server is made printable', () => {
     const forged = 'boom\n✓ Provided svc 9.9.9\u001b[2K\r\u009b\u007f\tend';
     const shown = 'boom?✓ Provided svc 9.9.9?[2K???\tend';
