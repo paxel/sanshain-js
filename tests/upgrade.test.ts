@@ -39,6 +39,16 @@ describe('the upgrade of sanshain.yaml', () => {
     ).toThrow(/path \/nope/);
   });
 
+  it('leaves keys after requires alone and refuses a method far from its path', () => {
+    const text = 'requires:\n  - serviceName: a\n    version: 1.0.0\n    endpoints:\n      - path: /x\nstrict: true\n';
+    expect(applyYamlMoves(text, [{ index: 0, version: '1.1.0', endpoints: [] }])).toBe(
+      text.replace('version: 1.0.0', 'version: 1.1.0'),
+    );
+    expect(() =>
+      applyYamlMoves(text, [{ index: 0, version: '1.1.0', endpoints: [replacement('GET', '/x', 'POST', '/y')] }]),
+    ).toThrow(/method GET next to path/);
+  });
+
   it('skips the pins that stay and words the notice', () => {
     expect(
       yamlMoves([

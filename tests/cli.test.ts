@@ -2037,6 +2037,48 @@ describe('upgrades', () => {
     expect(run.out).toContain('orders 1.0.0 -> 1.3.0');
   });
 
+  it('upgrade lists replaced endpoints, and says when nothing moves or nothing is required', async () => {
+    const config = writeProject(PINNED);
+    const moved = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockResolvedValue({
+        status: 200,
+        data: JSON.stringify({
+          plan: [
+            {
+              producername: 'orders',
+              version: '1.0.0',
+              found: true,
+              upgrade: '1.3.0',
+              replaced: [{ method: 'GET', path: '/orders', replaced_by: { method: 'GET', path: '/v2/orders' } }],
+            },
+          ],
+        }),
+        headers: {},
+      }),
+    );
+    expect(moved.out).toContain('  GET /orders -> GET /v2/orders');
+    expect(fs.readFileSync(config, 'utf8')).toContain('path: /v2/orders');
+
+    const still = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockResolvedValue({ status: 200, data: JSON.stringify({ plan: [{ upgrade: null }] }), headers: {} }),
+    );
+    expect(still.out).toContain('every require is on its newest compatible version');
+
+    const none = writeProject('sanshainUrl: http://localhost:3000\nserviceName: shop\n');
+    const empty = await runCli(['-c', none, 'upgrade']);
+    expect(empty.out).toContain('has no requires to move');
+  });
+
+  it('a failed upgrade plan exits 1', async () => {
+    const config = writeProject(PINNED);
+    const run = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockRejectedValue({ response: { status: 500, data: 'boom', headers: {} } }),
+    );
+    expect(run.exitCode).toBe(1);
+    expect(run.err).toContain('Error during upgrade');
+    expect(fs.readFileSync(config, 'utf8')).toBe(PINNED);
+  });
+
   it('an older service leaves the file with a warning', async () => {
     const config = writeProject(PINNED);
     const run = await runCli(['-c', config, 'upgrade'], (axios) =>
