@@ -36,7 +36,7 @@ describe('the upgrade of sanshain.yaml', () => {
     expect(() => applyYamlMoves(crlf, [{ index: 2, version: '1.1.0', endpoints: [] }])).toThrow(/require 3/);
     expect(() =>
       applyYamlMoves(crlf, [{ index: 0, version: '1.1.0', endpoints: [replacement('GET', '/nope', 'GET', '/new')] }]),
-    ).toThrow(/path \/nope/);
+    ).toThrow(/GET \/nope is not in require/);
   });
 
   it('leaves keys after requires alone and refuses a method far from its path', () => {
@@ -46,7 +46,39 @@ describe('the upgrade of sanshain.yaml', () => {
     );
     expect(() =>
       applyYamlMoves(text, [{ index: 0, version: '1.1.0', endpoints: [replacement('GET', '/x', 'POST', '/y')] }]),
-    ).toThrow(/method GET next to path/);
+    ).toThrow(/GET \/x is not in require/);
+  });
+
+  it('picks the endpoint by method and path and skips comments', () => {
+    const text =
+      'requires:\n  - serviceName: a\n    # version: 0.0.1\n    version: 1.0.0\n    endpoints:\n      - method: GET\n        path: /orders\n      - method: POST\n        # path: /orders\n        path: /orders\n      - { method: GET, path: /x }\n      - { path: /x, method: PUT }\n';
+    const moved = applyYamlMoves(text, [
+      {
+        index: 0,
+        version: '1.1.0',
+        endpoints: [replacement('POST', '/orders', 'PUT', '/v2/orders'), replacement('PUT', '/x', 'PATCH', '/y')],
+      },
+    ]);
+    expect(moved).toBe(
+      text
+        .replace('    version: 1.0.0', '    version: 1.1.0')
+        .replace(
+          '      - method: POST\n        # path: /orders\n        path: /orders\n',
+          '      - method: PUT\n        # path: /orders\n        path: /v2/orders\n',
+        )
+        .replace('{ path: /x, method: PUT }', '{ path: /y, method: PATCH }'),
+    );
+    expect(() =>
+      applyYamlMoves(text, [
+        { index: 0, version: '1.1.0', endpoints: [replacement('DELETE', '/orders', 'GET', '/z')] },
+      ]),
+    ).toThrow(/DELETE \/orders is not in require/);
+    for (const open of ['    endpoints: [{ path: /x }]\n', '    endpoints: [{ path: /x\n']) {
+      const flow = 'requires:\n  - serviceName: a\n    version: 1.0.0\n' + open;
+      expect(() =>
+        applyYamlMoves(flow, [{ index: 0, version: '1.1.0', endpoints: [replacement('GET', '/x', 'GET', '/y')] }]),
+      ).toThrow(/is not in require/);
+    }
   });
 
   it('skips the pins that stay and words the notice', () => {

@@ -6,4 +6,4 @@
 [[parts]]
 name = "ts"
 lcov = "coverage/ts.lcov"
-floor = 93.75
+floor = 93.83

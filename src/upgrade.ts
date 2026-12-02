@@ -92,6 +92,7 @@ function valueSpan(line: string, key: string, old?: string): [number, number] | 
 function replaceValue(lines: string[], range: [number, number], key: string, value: string, old?: string): number {
   for (let i = range[0]; i < range[1]; i++) {
     const line = lines[i] ?? '';
+    if (isComment(line)) continue;
     const span = valueSpan(line, key, old);
     if (span) {
       lines[i] = line.slice(0, span[0]) + value + line.slice(span[1]);
@@ -101,17 +102,76 @@ function replaceValue(lines: string[], range: [number, number], key: string, val
   throw new Error(`${key}${old ? ` ${old}` : ''} is not in require ${(lines[range[0]] ?? '').trim()}`);
 }
 
-function replaceMethodNear(lines: string[], range: [number, number], at: number, method: string, value: string): void {
-  for (const i of [at, at - 1, at + 1, at - 2, at + 2]) {
-    if (i < range[0] || i >= range[1]) continue;
-    const line = lines[i] ?? '';
-    const span = valueSpan(line, 'method');
-    if (span && line.slice(span[0], span[1]).toUpperCase() === method.toUpperCase()) {
-      lines[i] = line.slice(0, span[0]) + value + line.slice(span[1]);
-      return;
+const isComment = (line: string): boolean => line.trimStart().startsWith('#');
+const isEntry = (line: string): boolean => line.trimStart().startsWith('-');
+
+/**
+ * The method of the endpoint whose path starts at `pathStart` on line `at`:
+ * within the same braces on a flow-style line, else within the same list entry.
+ */
+function endpointMethod(
+  lines: string[],
+  range: [number, number],
+  at: number,
+  pathStart: number,
+): [number, number, number] | null {
+  const line = lines[at] ?? '';
+  const open = line.lastIndexOf('{', pathStart);
+  if (open >= 0) {
+    const close = line.indexOf('}', pathStart);
+    const span = valueSpan(line.slice(open, close < 0 ? line.length : close), 'method');
+    return span ? [at, open + span[0], open + span[1]] : null;
+  }
+  let entryStart = range[0];
+  for (let j = at; j >= range[0]; j--) {
+    if (isEntry(lines[j] ?? '')) {
+      entryStart = j;
+      break;
     }
   }
-  throw new Error(`method ${method} next to path is not in require ${(lines[range[0]] ?? '').trim()}`);
+  let entryEnd = range[1];
+  for (let j = at + 1; j < range[1]; j++) {
+    if (isEntry(lines[j] ?? '')) {
+      entryEnd = j;
+      break;
+    }
+  }
+  for (let j = entryStart; j < entryEnd; j++) {
+    const candidate = lines[j] ?? '';
+    if (isComment(candidate)) continue;
+    const span = valueSpan(candidate, 'method');
+    if (span) return [j, span[0], span[1]];
+  }
+  return null;
+}
+
+function replaceSpan(lines: string[], line: number, start: number, end: number, value: string): void {
+  const text = lines[line] ?? '';
+  lines[line] = text.slice(0, start) + value + text.slice(end);
+}
+
+/** Moves one required endpoint: the entry whose path and method both match, never another one. */
+function replaceEndpoint(lines: string[], range: [number, number], endpoint: PlannedReplacement): void {
+  for (let at = range[0]; at < range[1]; at++) {
+    const line = lines[at] ?? '';
+    if (isComment(line)) continue;
+    const path = valueSpan(line, 'path', endpoint.path);
+    if (!path) continue;
+    const method = endpointMethod(lines, range, at, path[0]);
+    if (
+      !method ||
+      (lines[method[0]] ?? '').slice(method[1], method[2]).toUpperCase() !== endpoint.method.toUpperCase()
+    ) {
+      continue;
+    }
+    const change = endpoint.method.toUpperCase() !== endpoint.replaced_by.method.toUpperCase();
+    const later = method[0] > at || (method[0] === at && method[1] > path[0]);
+    if (change && later) replaceSpan(lines, method[0], method[1], method[2], endpoint.replaced_by.method);
+    replaceSpan(lines, at, path[0], path[1], endpoint.replaced_by.path);
+    if (change && !later) replaceSpan(lines, method[0], method[1], method[2], endpoint.replaced_by.method);
+    return;
+  }
+  throw new Error(`${endpoint.method} ${endpoint.path} is not in require ${(lines[range[0]] ?? '').trim()}`);
 }
 
 /** sanshain.yaml's text with the moves applied: only the values change. */
@@ -123,12 +183,7 @@ export function applyYamlMoves(text: string, moves: YamlMove[]): string {
     const range = items[move.index];
     if (!range) throw new Error(`require ${String(move.index + 1)} is not in sanshain.yaml`);
     replaceValue(lines, range, 'version', move.version);
-    for (const endpoint of move.endpoints) {
-      const at = replaceValue(lines, range, 'path', endpoint.replaced_by.path, endpoint.path);
-      if (endpoint.method.toUpperCase() !== endpoint.replaced_by.method.toUpperCase()) {
-        replaceMethodNear(lines, range, at, endpoint.method, endpoint.replaced_by.method);
-      }
-    }
+    for (const endpoint of move.endpoints) replaceEndpoint(lines, range, endpoint);
   }
   return lines.join(newline);
 }
