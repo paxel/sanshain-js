@@ -24,6 +24,7 @@ import {
   isAdvisory,
 } from './api';
 import { SanshainCache } from './cache';
+import { ALERT_CAT, applyYamlMoves, upgradeNotice, yamlMoves } from './upgrade';
 import { ProvideConfig, SanshainConfig } from './config';
 import { displayUrl } from './utils';
 import fs from 'fs';
@@ -621,6 +622,12 @@ program
           }
         }
       }
+      // Information, not a warning: a strict build does not fail on it.
+      const upgrades = client.takeUpgrades();
+      if (upgrades.length > 0) {
+        console.log(ALERT_CAT);
+        for (const upgrade of upgrades) console.log(upgradeNotice(upgrade));
+      }
     } catch (error) {
       console.error(error instanceof StrictFailure ? error.message : `Error during require: ${messageOf(error)}`);
       if (!bestEffort || error instanceof StrictFailure) {
@@ -628,6 +635,59 @@ program
       } else {
         console.warn('Continuing (best effort)');
       }
+    }
+  });
+
+program
+  .command('upgrade')
+  .description(
+    'Move the pinned versions in sanshain.yaml to the newest ones none of the required endpoints breaks in; never commits — needs Sanshain Service 2.20.0',
+  )
+  .action(async () => {
+    try {
+      const globalOptions = program.opts<GlobalOptions>();
+      const config = loadConfigFor('Error during upgrade');
+      if (!config) return;
+      const requires = config.requires ?? [];
+      if (requires.length === 0) {
+        console.log('Sanshain: sanshain.yaml has no requires to move.');
+        return;
+      }
+      const url = textOr(globalOptions.url, config.sanshainUrl);
+      const token = textOr(globalOptions.token, process.env.SANSHAIN_TOKEN);
+      const client = new SanshainClient(url, token, globalOptions.insecure);
+      const plan = await client.upgradePlan(
+        requires.map((req) => ({
+          producername: req.serviceName,
+          api_type: req.apiType === 'grpc' ? 'proto' : textOr(req.apiType, 'openapi'),
+          version: req.version,
+          endpoints: req.endpoints.map((e) => ({ method: e.method, path: e.path })),
+        })),
+      );
+      if (plan === null) {
+        console.warn('⚠ Sanshain has no upgrade plan (needs 2.20.0); sanshain.yaml unchanged');
+        return;
+      }
+      const moves = yamlMoves(plan);
+      if (moves.length === 0) {
+        console.log('Sanshain: every require is on its newest compatible version.');
+        return;
+      }
+      const file = globalOptions.config;
+      fs.writeFileSync(file, applyYamlMoves(fs.readFileSync(file, 'utf8'), moves));
+      console.log(ALERT_CAT);
+      for (const move of moves) {
+        const planned = plan[move.index];
+        if (!planned) continue;
+        console.log(`${planned.producername} ${planned.version} -> ${move.version}`);
+        for (const e of move.endpoints) {
+          console.log(`  ${e.method} ${e.path} -> ${e.replaced_by.method} ${e.replaced_by.path}`);
+        }
+      }
+      console.log(`Sanshain: ${file} changed; review the diff and commit it.`);
+    } catch (error) {
+      console.error(`Error during upgrade: ${messageOf(error)}`);
+      process.exit(1);
     }
   });
 

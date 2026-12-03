@@ -1135,7 +1135,7 @@ describe('catalog', () => {
     expect(nthCall(run.axios.put, 0)[1]).toEqual({ catalog_info_yaml: CATALOG, trunk: true });
   });
 
-  it('a tag build sends neither trunk nor tag', async () => {
+  it('a tag build sends its Sanshain tag', async () => {
     const config = writeProject(yaml(), { 'backstage/catalog-info.yaml': CATALOG });
 
     const run = await runCli(['-c', config, '--tag', 'R1', 'catalog'], (axios) =>
@@ -1143,7 +1143,7 @@ describe('catalog', () => {
     );
 
     expect(run.exitCode).toBeUndefined();
-    expect(nthCall(run.axios.put, 0)[1]).toEqual({ catalog_info_yaml: CATALOG });
+    expect(nthCall(run.axios.put, 0)[1]).toEqual({ catalog_info_yaml: CATALOG, tag: 'R1' });
   });
 
   it('URL-encodes the service name', async () => {
@@ -1987,5 +1987,105 @@ describe('Sanshain-Warning', () => {
       expect(run.out).toContain('Catalog recorded for orders-service (dev): 1 resources');
       expect(run.err).not.toContain('⚠');
     });
+  });
+});
+
+describe('upgrades', () => {
+  const PINNED =
+    'sanshainUrl: http://localhost:3000\nserviceName: shop\nrequires:\n  - serviceName: orders # the order API\n    version: 1.0.0\n    outputDirectory: gen\n    endpoints: [{ method: GET, path: /orders }]\n';
+
+  it('a require prints the proposal under the alert cat and still succeeds under strict', async () => {
+    const config = writeProject('strict: true\n' + PINNED);
+    const run = await runCli(['-c', config, 'require'], (axios) =>
+      axios.get.mockResolvedValue({
+        status: 200,
+        data: Buffer.from('openapi: 3.0.3\n'),
+        headers: { 'x-sanshain-upgrade': '1.5.0' },
+      }),
+    );
+    expect(run.exitCode).toBeUndefined();
+    expect(run.out).toContain('( o.o )  !  upgrade available');
+    expect(run.out).toContain(
+      "Sanshain: orders 1.0.0 -> 1.5.0 breaks none of your endpoints. Run 'npx sanshain upgrade' to move sanshain.yaml.",
+    );
+  });
+
+  it('upgrade moves sanshain.yaml as text and sends every require', async () => {
+    const config = writeProject(PINNED);
+    const run = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockResolvedValue({
+        status: 200,
+        data: JSON.stringify({
+          plan: [{ producername: 'orders', version: '1.0.0', found: true, upgrade: '1.3.0', replaced: [] }],
+        }),
+        headers: {},
+      }),
+    );
+    expect(run.exitCode).toBeUndefined();
+    expect(nthCall(run.axios.post, 0)[0]).toBe('/upgrade-plan');
+    expect(nthCall(run.axios.post, 0)[1]).toEqual({
+      requires: [
+        {
+          producername: 'orders',
+          api_type: 'openapi',
+          version: '1.0.0',
+          endpoints: [{ method: 'GET', path: '/orders' }],
+        },
+      ],
+    });
+    expect(fs.readFileSync(config, 'utf8')).toBe(PINNED.replace('version: 1.0.0', 'version: 1.3.0'));
+    expect(run.out).toContain('orders 1.0.0 -> 1.3.0');
+  });
+
+  it('upgrade lists replaced endpoints, and says when nothing moves or nothing is required', async () => {
+    const config = writeProject(PINNED);
+    const moved = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockResolvedValue({
+        status: 200,
+        data: JSON.stringify({
+          plan: [
+            {
+              producername: 'orders',
+              version: '1.0.0',
+              found: true,
+              upgrade: '1.3.0',
+              replaced: [{ method: 'GET', path: '/orders', replaced_by: { method: 'GET', path: '/v2/orders' } }],
+            },
+          ],
+        }),
+        headers: {},
+      }),
+    );
+    expect(moved.out).toContain('  GET /orders -> GET /v2/orders');
+    expect(fs.readFileSync(config, 'utf8')).toContain('path: /v2/orders');
+
+    const still = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockResolvedValue({ status: 200, data: JSON.stringify({ plan: [{ upgrade: null }] }), headers: {} }),
+    );
+    expect(still.out).toContain('every require is on its newest compatible version');
+
+    const none = writeProject('sanshainUrl: http://localhost:3000\nserviceName: shop\n');
+    const empty = await runCli(['-c', none, 'upgrade']);
+    expect(empty.out).toContain('has no requires to move');
+  });
+
+  it('a failed upgrade plan exits 1', async () => {
+    const config = writeProject(PINNED);
+    const run = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockRejectedValue({ response: { status: 500, data: 'boom', headers: {} } }),
+    );
+    expect(run.exitCode).toBe(1);
+    expect(run.err).toContain('Error during upgrade');
+    expect(fs.readFileSync(config, 'utf8')).toBe(PINNED);
+  });
+
+  it('an older service leaves the file with a warning', async () => {
+    const config = writeProject(PINNED);
+    const run = await runCli(['-c', config, 'upgrade'], (axios) =>
+      axios.post.mockRejectedValue({ response: { status: 404, data: '', headers: {} } }),
+    );
+    expect(run.exitCode).toBeUndefined();
+    expect(fs.readFileSync(config, 'utf8')).toBe(PINNED);
+    expect(run.err).toContain('has no upgrade plan (needs 2.20.0)');
   });
 });
