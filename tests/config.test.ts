@@ -345,13 +345,20 @@ describe('outputFile in requires', () => {
     ["'..'", '..'],
     ["''", ''],
     ["'  '", '  '],
-    ['', 'null'],
     ['42', '42'],
+    ['[a.yaml]', 'a.yaml'],
+    ['{name: a.yaml}', '[object Object]'],
   ])('refuses outputFile %s before any call, naming the entry', (written, shown) => {
     expect(() => load(entry('users', `    outputFile: ${written}`))).toThrow(
       `requires[0] (users): outputFile '${shown}' is not a file name — ` +
         "name the file alone, such as api.yaml: not blank, no '/' or '\\', not '.' or '..'",
     );
+  });
+
+  it('with no value counts as left out: the name stays', () => {
+    const config = load(entry('users', '    outputFile:'), entry('orders', '    outputFile: ~', 'gen', 2));
+    expect(config.requires?.[0]?.outputFile).toBeUndefined();
+    expect(config.requires?.map((req) => requireFileName(req))).toEqual(['users.yaml', 'orders_bundle.yaml']);
   });
 
   it('refuses two entries with the same outputFile in the same directory, naming both', () => {

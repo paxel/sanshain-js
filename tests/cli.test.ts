@@ -1591,6 +1591,49 @@ describe('outputFile on a require', () => {
     expect(fs.readFileSync(output('users.yaml'), 'utf8')).toBe('paths: {}');
   });
 
+  it('two entries that swap their outputFile fetch both again and write each spec to its file', async () => {
+    const entry = (producer: string, file: string) => [
+      `  - serviceName: ${producer}`,
+      '    version: 1.0.0',
+      '    outputDirectory: gen',
+      `    outputFile: ${file}`,
+      '    endpoints:',
+      '      - method: GET',
+      `        path: /${producer}`,
+    ];
+    const swap = (users: string, orders: string) =>
+      writeProject(
+        [
+          'sanshainUrl: http://localhost:3000',
+          'serviceName: svc',
+          'requires:',
+          ...entry('users', users),
+          ...entry('orders', orders),
+          '',
+        ].join('\n'),
+      );
+    // Each producer's spec names it, under an ETag of its own; a sent ETag gets a 304.
+    const specs = (axios: MockedHttp) => {
+      axios.get.mockImplementation((_url, options) => {
+        const producer = String(options.params.producername);
+        return Promise.resolve(
+          options.headers['If-None-Match']
+            ? { status: 304, data: Buffer.from(''), headers: {} }
+            : { status: 200, data: Buffer.from(`spec: ${producer}`), headers: { etag: `"sha256:${producer}"` } },
+        );
+      });
+    };
+    await runCli(['-c', swap('a.yaml', 'b.yaml'), 'require'], specs);
+
+    const run = await runCli(['-c', swap('b.yaml', 'a.yaml'), 'require'], specs);
+
+    expect(run.exitCode).toBeUndefined();
+    expect(nthCall(run.axios.get, 0)[1].headers['If-None-Match']).toBeUndefined();
+    expect(nthCall(run.axios.get, 1)[1].headers['If-None-Match']).toBeUndefined();
+    expect(fs.readFileSync(output('b.yaml'), 'utf8')).toBe('spec: users');
+    expect(fs.readFileSync(output('a.yaml'), 'utf8')).toBe('spec: orders');
+  });
+
   it('a refused outputFile stops the command before any call', async () => {
     const config = writeProject(yaml('../users.yaml'));
 

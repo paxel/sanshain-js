@@ -523,6 +523,7 @@ program
               endpoint.path,
               req.format,
               req.outputDirectory,
+              req.outputFile,
             );
             const cachedEtag = etagFor(cache, cacheKey, path.join(outputDir, fileName));
 
@@ -566,6 +567,7 @@ program
               req.version,
               req.format,
               req.outputDirectory,
+              req.outputFile,
             );
             const cachedEtag = etagFor(cache, cacheKey, path.join(outputDir, fileName));
 

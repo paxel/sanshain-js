@@ -777,6 +777,10 @@ function validateConfig(config: Record<string, unknown>, baseDir: string): void 
       if (!req.outputDirectory) {
         throw new Error(`Missing outputDirectory in ${entry}`);
       }
+      // `outputFile:` with no value is no outputFile: the name follows the endpoints.
+      if (req.outputFile === null) {
+        delete req.outputFile;
+      }
       const outputFile = req.outputFile;
       if (outputFile !== undefined && !isFileName(outputFile)) {
         throw new Error(
