@@ -16,6 +16,19 @@ describe('SanshainCache keys', () => {
     expect(SanshainCache.requireBundleKey('users', '1.0.0', undefined, 'gen/b')).toBe('users|1.0.0|bundle|out=gen/b');
   });
 
+  it('a set outputFile closes the key; without one the key stays', () => {
+    expect(SanshainCache.requireKey('users', '1.0.0', 'GET', '/users', undefined, 'gen', 'api.yaml')).toBe(
+      'users|1.0.0|GET|/users|out=gen|file=api.yaml',
+    );
+    expect(SanshainCache.requireKey('users', '1.0.0', 'GET', '/users', undefined, 'gen')).toBe(
+      'users|1.0.0|GET|/users|out=gen',
+    );
+    expect(SanshainCache.requireBundleKey('users', '1.0.0', 'openapi', 'gen', 'api.yaml')).toBe(
+      'users|1.0.0|bundle|openapi|out=gen|file=api.yaml',
+    );
+    expect(SanshainCache.requireBundleKey('users', '1.0.0', undefined, 'gen')).toBe('users|1.0.0|bundle|out=gen');
+  });
+
   it('two spellings of one directory share a key, two directories do not', () => {
     const key = (dir: string) => SanshainCache.requireKey('users', '1.0.0', 'GET', '/users', undefined, dir);
     expect(key('./gen//a/')).toBe(key('gen/a'));

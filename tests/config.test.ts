@@ -4,6 +4,7 @@ import {
   envFlag,
   gitHead,
   loadConfig,
+  requireFileName,
   requiresHash,
   resolveOrigin,
   resolveStability,
@@ -286,6 +287,112 @@ provide:
 
     writeConfig('sanshainUrl: http://localhost:3000\nprovide:\n  apiType: { toString: 1, valueOf: 2 }\n');
     expect(() => loadConfig(testYamlPath)).toThrow("provide: unsupported apiType '[object Object]'");
+  });
+});
+
+describe('outputFile in requires', () => {
+  const testYamlPath = path.resolve(__dirname, 'test-output-file.yaml');
+  const entry = (serviceName: string, extra = '', outputDirectory = 'gen', endpoints = 1) =>
+    [
+      `  - serviceName: ${serviceName}`,
+      '    version: 1.0.0',
+      `    outputDirectory: ${outputDirectory}`,
+      ...(extra ? [extra] : []),
+      '    endpoints:',
+      ...Array.from({ length: endpoints }, (_, i) => `      - method: GET\n        path: /p${String(i)}`),
+    ].join('\n');
+  const head = 'sanshainUrl: http://localhost:3000\nserviceName: svc\nstrict: true\nrequires:\n';
+  const load = (...entries: string[]) => {
+    fs.writeFileSync(testYamlPath, `${head}${entries.join('\n')}\n`);
+    return loadConfig(testYamlPath);
+  };
+
+  afterEach(() => {
+    if (fs.existsSync(testYamlPath)) {
+      fs.unlinkSync(testYamlPath);
+    }
+  });
+
+  it('is a known field, read as written', () => {
+    const config = load(entry('users', '    outputFile: users-api.yaml'));
+    expect(config.requires?.[0]?.outputFile).toBe('users-api.yaml');
+  });
+
+  it('names the file of a single require and of a bundle; left out, the names stay', () => {
+    const req = (fields: Partial<RequireConfig>): RequireConfig => ({
+      serviceName: 'users',
+      version: '1.0.0',
+      outputDirectory: 'gen',
+      endpoints: [{ method: 'GET', path: '/users' }],
+      ...fields,
+    });
+    const two = [
+      { method: 'GET', path: '/users' },
+      { method: 'POST', path: '/users' },
+    ];
+    expect(requireFileName(req({}))).toBe('users.yaml');
+    expect(requireFileName(req({ endpoints: two }))).toBe('users_bundle.yaml');
+    expect(requireFileName(req({ apiType: 'grpc' }))).toBe('users.proto');
+    expect(requireFileName(req({ apiType: 'proto', endpoints: two }))).toBe('users_bundle.proto');
+    expect(requireFileName(req({ outputFile: 'users-api' }))).toBe('users-api');
+    expect(requireFileName(req({ apiType: 'proto', endpoints: two, outputFile: 'users.txt' }))).toBe('users.txt');
+  });
+
+  it.each([
+    ['a/b.yaml', 'a/b.yaml'],
+    ["'a\\b.yaml'", 'a\\b.yaml'],
+    ["'.'", '.'],
+    ["'..'", '..'],
+    ["''", ''],
+    ["'  '", '  '],
+    ['42', '42'],
+    ['[a.yaml]', 'a.yaml'],
+    ['{name: a.yaml}', '[object Object]'],
+  ])('refuses outputFile %s before any call, naming the entry', (written, shown) => {
+    expect(() => load(entry('users', `    outputFile: ${written}`))).toThrow(
+      `requires[0] (users): outputFile '${shown}' is not a file name — ` +
+        "name the file alone, such as api.yaml: not blank, no '/' or '\\', not '.' or '..'",
+    );
+  });
+
+  it('with no value counts as left out: the name stays', () => {
+    const config = load(entry('users', '    outputFile:'), entry('orders', '    outputFile: ~', 'gen', 2));
+    expect(config.requires?.[0]?.outputFile).toBeUndefined();
+    expect(config.requires?.map((req) => requireFileName(req))).toEqual(['users.yaml', 'orders_bundle.yaml']);
+  });
+
+  it('refuses two entries with the same outputFile in the same directory, naming both', () => {
+    const file = path.resolve(__dirname, 'gen', 'api.yaml');
+    const orders = entry('orders', '    outputFile: api.yaml');
+    const billing = entry('billing', '    outputFile: api.yaml', './gen');
+    expect(() => load(orders, billing)).toThrow(
+      `requires[1] (billing): writes ${file}, which requires[0] (orders) writes too — ` +
+        'give one of them another outputFile or outputDirectory',
+    );
+  });
+
+  it('refuses an outputFile that is the name another entry writes without one', () => {
+    const file = path.resolve(__dirname, 'gen', 'users_bundle.yaml');
+    const users = entry('users', '', 'gen', 2);
+    const orders = entry('orders', '    outputFile: users_bundle.yaml');
+    expect(() => load(users, orders)).toThrow(
+      `requires[1] (orders): writes ${file}, which requires[0] (users) writes too`,
+    );
+  });
+
+  it('takes the same outputFile in other directories, and the same producer under other names', () => {
+    const config = load(
+      entry('orders', '    outputFile: api.yaml'),
+      entry('billing', '    outputFile: api.yaml', 'gen/billing'),
+      entry('orders', '    outputFile: orders-v2.yaml'),
+      entry('orders', '', 'gen', 2),
+    );
+    expect(config.requires?.map((req) => requireFileName(req))).toEqual([
+      'api.yaml',
+      'api.yaml',
+      'orders-v2.yaml',
+      'orders_bundle.yaml',
+    ]);
   });
 });
 
@@ -886,11 +993,11 @@ describe('requiresHash (the require-set hash)', () => {
     );
   });
 
-  it('does not depend on order, repeats, outputDirectory, format or the case of an openapi method', () => {
+  it('does not depend on order, repeats, outputDirectory, outputFile, format or the case of an openapi method', () => {
     const base = requiresHash([req({}), req({ serviceName: 'billing' })]);
     expect(
       requiresHash([
-        req({ serviceName: 'billing', outputDirectory: 'elsewhere', apiType: 'openapi' }),
+        req({ serviceName: 'billing', outputDirectory: 'elsewhere', outputFile: 'b.yaml', apiType: 'openapi' }),
         req({ endpoints: [{ method: 'get', path: '/orders' }] }),
         req({}),
       ]),

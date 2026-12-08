@@ -50,6 +50,8 @@ npx sanshain require          # writes src/generated/auth/auth-service.yaml
 npx sanshain upgrade          # moves the pins in sanshain.yaml; review the diff, commit it
 ```
 
+A require of two or more endpoints writes `auth-service_bundle.yaml` instead; an entry's `outputFile: auth.yaml` names the file inside `outputDirectory` itself, so adding an endpoint does not rename it.
+
 A `"prebuild": "sanshain require"` script in `package.json` fetches the pinned snippets before every `npm run build`. In GitHub Actions:
 
 ```yaml

@@ -61,9 +61,9 @@ export class SanshainCache {
     };
   }
 
-  // A requested format and the output directory are part of the key, so
-  // neither the two renderings of one entry nor two directories it is written
-  // to share an ETag; without them the key is unchanged.
+  // A requested format, the output directory and a set outputFile are part of
+  // the key, so neither the two renderings of one entry nor two files it is
+  // written to share an ETag; without them the key is unchanged.
   static requireKey(
     serviceName: string,
     version: string,
@@ -71,12 +71,19 @@ export class SanshainCache {
     apiPath: string,
     format?: string,
     outputDirectory?: string,
+    outputFile?: string,
   ): string {
-    return `${serviceName}|${version}|${method}|${apiPath}${format ? `|${format}` : ''}${outputSuffix(outputDirectory)}`;
+    return `${serviceName}|${version}|${method}|${apiPath}${format ? `|${format}` : ''}${outputSuffix(outputDirectory)}${fileSuffix(outputFile)}`;
   }
 
-  static requireBundleKey(serviceName: string, version: string, format?: string, outputDirectory?: string): string {
-    return `${serviceName}|${version}|bundle${format ? `|${format}` : ''}${outputSuffix(outputDirectory)}`;
+  static requireBundleKey(
+    serviceName: string,
+    version: string,
+    format?: string,
+    outputDirectory?: string,
+    outputFile?: string,
+  ): string {
+    return `${serviceName}|${version}|bundle${format ? `|${format}` : ''}${outputSuffix(outputDirectory)}${fileSuffix(outputFile)}`;
   }
 }
 
@@ -89,4 +96,9 @@ function outputSuffix(outputDirectory?: string): string {
   if (!outputDirectory) return '';
   const normalized = path.posix.normalize(outputDirectory.replace(/\\/g, '/'));
   return `|out=${normalized.length > 1 ? normalized.replace(/\/$/, '') : normalized}`;
+}
+
+/** A set outputFile as written in sanshain.yaml; without one the key of earlier releases stays. */
+function fileSuffix(outputFile?: string): string {
+  return outputFile ? `|file=${outputFile}` : '';
 }
