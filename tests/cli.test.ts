@@ -1521,6 +1521,109 @@ describe('the require ETag per output directory', () => {
   });
 });
 
+describe('outputFile on a require', () => {
+  const yaml = (outputFile: string | undefined, endpoints: string[] = ['/users']) =>
+    [
+      'sanshainUrl: http://localhost:3000',
+      'serviceName: svc',
+      'requires:',
+      '  - serviceName: users',
+      '    version: 1.0.0',
+      '    outputDirectory: gen',
+      ...(outputFile === undefined ? [] : [`    outputFile: ${outputFile}`]),
+      '    endpoints:',
+      ...endpoints.flatMap((endpoint) => ['      - method: GET', `        path: ${endpoint}`]),
+      '',
+    ].join('\n');
+  const output = (name: string) => path.join(projectDir, 'gen', name);
+  // A 304 whenever an ETag is sent, as the service answers an unchanged spec.
+  const server = (axios: MockedHttp) => {
+    const answer = (options: { headers: Record<string, string | undefined> }) =>
+      Promise.resolve(
+        options.headers['If-None-Match']
+          ? { status: 304, data: Buffer.from(''), headers: {} }
+          : { status: 200, data: Buffer.from('paths: {}'), headers: { etag: '"sha256:e1"' } },
+      );
+    axios.get.mockImplementation((_url, options) => answer(options));
+    axios.post.mockImplementation((_url, _body, options) => answer(options));
+  };
+
+  it('a single require writes the file it names', async () => {
+    const config = writeProject(yaml('users-api.yaml'));
+
+    const run = await runCli(['-c', config, 'require'], server);
+
+    expect(run.exitCode).toBeUndefined();
+    expect(run.out).toContain('Saved users-api.yaml to gen');
+    expect(fs.readFileSync(output('users-api.yaml'), 'utf8')).toBe('paths: {}');
+    expect(fs.existsSync(output('users.yaml'))).toBe(false);
+  });
+
+  it('a bundle writes the file it names', async () => {
+    const config = writeProject(yaml('users-api.yaml', ['/users', '/users/{id}']));
+
+    const run = await runCli(['-c', config, 'require'], server);
+
+    expect(run.exitCode).toBeUndefined();
+    expect(nthCall(run.axios.post, 0)[0]).toBe('/require-bundle');
+    expect(fs.readFileSync(output('users-api.yaml'), 'utf8')).toBe('paths: {}');
+    expect(fs.existsSync(output('users_bundle.yaml'))).toBe(false);
+  });
+
+  it('adding an endpoint keeps the name', async () => {
+    await runCli(['-c', writeProject(yaml('users-api.yaml')), 'require'], server);
+    fs.writeFileSync(output('users-api.yaml'), 'old');
+
+    const run = await runCli(['-c', writeProject(yaml('users-api.yaml', ['/users', '/orders'])), 'require'], server);
+
+    expect(run.exitCode).toBeUndefined();
+    expect(fs.readFileSync(output('users-api.yaml'), 'utf8')).toBe('paths: {}');
+    expect(fs.readdirSync(path.join(projectDir, 'gen'))).toEqual(['users-api.yaml']);
+  });
+
+  it('a renamed file is fetched again, and the file under the old name stays', async () => {
+    await runCli(['-c', writeProject(yaml(undefined)), 'require'], server);
+
+    const run = await runCli(['-c', writeProject(yaml('users-api.yaml')), 'require'], server);
+
+    expect(nthCall(run.axios.get, 0)[1].headers['If-None-Match']).toBeUndefined();
+    expect(fs.readFileSync(output('users-api.yaml'), 'utf8')).toBe('paths: {}');
+    expect(fs.readFileSync(output('users.yaml'), 'utf8')).toBe('paths: {}');
+  });
+
+  it('a refused outputFile stops the command before any call', async () => {
+    const config = writeProject(yaml('../users.yaml'));
+
+    const run = await runCli(['-c', config, 'require']);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.err).toContain("requires[0] (users): outputFile '../users.yaml' is not a file name");
+    expect(run.axios.get).not.toHaveBeenCalled();
+    expect(run.axios.post).not.toHaveBeenCalled();
+  });
+
+  it('two entries writing the same file stop the command before any call', async () => {
+    const orders = [
+      '  - serviceName: orders',
+      '    version: 1.0.0',
+      '    outputDirectory: gen',
+      '    outputFile: api.yaml',
+      '    endpoints:',
+      '      - method: GET',
+      '        path: /orders',
+      '',
+    ];
+    const config = writeProject(yaml('api.yaml') + orders.join('\n'));
+
+    const run = await runCli(['-c', config, 'require']);
+
+    expect(run.exitCode).toBe(1);
+    expect(run.err).toContain(`requires[1] (orders): writes ${output('api.yaml')}, which requires[0] (users) writes`);
+    expect(run.axios.get).not.toHaveBeenCalled();
+    expect(run.axios.post).not.toHaveBeenCalled();
+  });
+});
+
 describe('format: openapi on asyncapi requires', () => {
   const OPENAPI = 'openapi: 3.0.3\npaths: {}\n';
   const ASYNCAPI = 'asyncapi: 2.6.0\nchannels: {}\n';

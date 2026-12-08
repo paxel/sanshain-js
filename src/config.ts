@@ -16,6 +16,11 @@ export interface RequireConfig {
   format?: 'openapi';
   version: string;
   outputDirectory: string;
+  /**
+   * The name of the file the require writes inside outputDirectory, used as
+   * written; left out, the name follows the number of endpoints (see requireFileName).
+   */
+  outputFile?: string;
   endpoints: EndpointConfig[];
 }
 
@@ -382,7 +387,7 @@ export function loadConfig(configPath = 'sanshain.yaml', bestEffort = false): Sa
   rejectLegacyFields(config);
   let invalid: unknown;
   try {
-    validateConfig(config);
+    validateConfig(config, path.dirname(fullPath));
   } catch (error) {
     invalid = error;
   }
@@ -424,7 +429,15 @@ const KNOWN_TOP = new Set([
   'requires',
 ]);
 const KNOWN_PROVIDE = new Set(['file', 'apiType', 'retired', 'openApiFile', 'asyncApiFile', 'protoFile', 'combine']);
-const KNOWN_REQUIRE = new Set(['serviceName', 'apiType', 'version', 'outputDirectory', 'endpoints', 'format']);
+const KNOWN_REQUIRE = new Set([
+  'serviceName',
+  'apiType',
+  'version',
+  'outputDirectory',
+  'outputFile',
+  'endpoints',
+  'format',
+]);
 const KNOWN_ENDPOINT = new Set(['method', 'path']);
 const KNOWN_ANNOTATION = new Set(['scope', 'name', 'value']);
 
@@ -658,7 +671,36 @@ function unsupportedApiType(apiType: unknown): string {
   return `unsupported apiType '${shown(apiType)}' — use openapi, asyncapi or proto (grpc means proto)`;
 }
 
-function validateConfig(config: Record<string, unknown>): void {
+/**
+ * The name of the file a require writes inside its outputDirectory: outputFile
+ * when the entry names one, else `<serviceName>.<ext>` for one endpoint and
+ * `<serviceName>_bundle.<ext>` for more, with `proto` for proto and grpc and
+ * `yaml` otherwise.
+ */
+export function requireFileName(req: {
+  serviceName: string;
+  apiType?: string | undefined;
+  endpoints: readonly unknown[];
+  outputFile?: string | undefined;
+}): string {
+  if (req.outputFile !== undefined) return req.outputFile;
+  const ext = req.apiType === 'proto' || req.apiType === 'grpc' ? 'proto' : 'yaml';
+  return req.endpoints.length === 1 ? `${req.serviceName}.${ext}` : `${req.serviceName}_bundle.${ext}`;
+}
+
+/** Whether an outputFile is a plain file name: not blank, no `/` or `\`, not `.` or `..`. */
+function isFileName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value !== '.' &&
+    value !== '..' &&
+    !value.includes('/') &&
+    !value.includes('\\')
+  );
+}
+
+function validateConfig(config: Record<string, unknown>, baseDir: string): void {
   if (!config.sanshainUrl) {
     throw new Error('Missing required field: sanshainUrl');
   }
@@ -701,6 +743,8 @@ function validateConfig(config: Record<string, unknown>): void {
     if (!Array.isArray(config.requires)) {
       throw new Error('Field requires must be an array');
     }
+    // Each output file, resolved like the require command resolves it, and the entry that writes it.
+    const outputFiles = new Map<string, string>();
     config.requires.forEach((value: unknown, index) => {
       const req = entryOf(value);
       const entry = at('requires', index);
@@ -733,6 +777,13 @@ function validateConfig(config: Record<string, unknown>): void {
       if (!req.outputDirectory) {
         throw new Error(`Missing outputDirectory in ${entry}`);
       }
+      const outputFile = req.outputFile;
+      if (outputFile !== undefined && !isFileName(outputFile)) {
+        throw new Error(
+          `${context}: outputFile '${shown(outputFile)}' is not a file name — ` +
+            "name the file alone, such as api.yaml: not blank, no '/' or '\\', not '.' or '..'",
+        );
+      }
       if (!req.endpoints || !Array.isArray(req.endpoints) || req.endpoints.length === 0) {
         throw new Error(`Missing or empty endpoints in ${entry}`);
       }
@@ -745,6 +796,23 @@ function validateConfig(config: Record<string, unknown>): void {
           throw new Error(`Missing path in ${at(`${entry}.endpoints`, endpointIndex)}`);
         }
       });
+      const file = path.resolve(
+        baseDir,
+        shown(req.outputDirectory),
+        requireFileName({
+          serviceName,
+          apiType: typeof req.apiType === 'string' ? req.apiType : undefined,
+          endpoints: req.endpoints,
+          outputFile,
+        }),
+      );
+      const first = outputFiles.get(file);
+      if (first !== undefined) {
+        throw new Error(
+          `${context}: writes ${file}, which ${first} writes too — give one of them another outputFile or outputDirectory`,
+        );
+      }
+      outputFiles.set(file, context);
     });
   }
 }

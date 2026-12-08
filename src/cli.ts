@@ -7,6 +7,7 @@ import {
   gitHead,
   loadConfig,
   parseSet,
+  requireFileName,
   requiresHash,
   resolveOrigin,
   resolveStability,
@@ -510,13 +511,11 @@ program
         console.log(`Requiring ${req.serviceName} ${req.version} from ${displayUrl(url)}...`);
 
         try {
-          let fileName: string;
-          const ext = req.apiType === 'proto' || req.apiType === 'grpc' ? 'proto' : 'yaml';
+          const fileName = requireFileName(req);
 
           const [endpoint] = req.endpoints;
           if (req.endpoints.length === 1 && endpoint) {
             // Single endpoint require
-            fileName = `${req.serviceName}.${ext}`;
             const cacheKey = SanshainCache.requireKey(
               req.serviceName,
               req.version,
@@ -562,7 +561,6 @@ program
             }
           } else {
             // Bundle require
-            fileName = `${req.serviceName}_bundle.${ext}`;
             const cacheKey = SanshainCache.requireBundleKey(
               req.serviceName,
               req.version,
