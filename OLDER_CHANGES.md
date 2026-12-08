@@ -3,6 +3,13 @@
 This file contains historical changelog entries for sanshain-js.
 For recent changes, see [CHANGELOG.md](CHANGELOG.md).
 
+## [2.9.0] - 2026-12-03
+
+### Added
+- The catalog push sends the build's Sanshain tag (`--tag`, `SANSHAIN_TAG`): Sanshain Service 2.20.0 keeps the push in that sanshain-branch instead of the present day; an older service gets the push again without it, with a warning ([sanjs-1011](https://github.com/paxel/sanshain-js/issues/32)).
+- A require that Sanshain Service answers with `X-Sanshain-Upgrade` prints the proposal under an alert cat; a strict build does not fail on it ([sanjs-1012](https://github.com/paxel/sanshain-js/issues/33)).
+- `npx sanshain upgrade` moves the pinned versions in `sanshain.yaml` to the newest ones none of the required endpoints breaks in, and a deprecated endpoint to its named replacement; it keeps comments and formatting and commits nothing. Needs Sanshain Service 2.20.0 ([sanjs-1012](https://github.com/paxel/sanshain-js/issues/33)).
+
 ## [2.8.0] - 2026-12-02
 
 ### Added
