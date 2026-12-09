@@ -3,6 +3,14 @@
 This file contains historical changelog entries for sanshain-js.
 For recent changes, see [CHANGELOG.md](CHANGELOG.md).
 
+## [2.10.0] - 2026-12-08
+
+### Added
+- A `requires` entry's `outputFile` names the file the require writes inside `outputDirectory`, so adding an endpoint no longer renames it ([sanjs-1013](https://github.com/paxel/sanshain-js/issues/34)).
+
+### Changed
+- Two `requires` entries that write the same file are refused when `sanshain.yaml` is read, naming both; before, the later one overwrote the earlier ([sanjs-1013](https://github.com/paxel/sanshain-js/issues/34)).
+
 ## [2.9.0] - 2026-12-03
 
 ### Added
