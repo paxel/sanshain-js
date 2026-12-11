@@ -96,6 +96,43 @@ describe('Sanshain API Client', () => {
     expect(sentPayload).not.toHaveProperty('timeout');
   });
 
+  it('carries the rule of a 409 (2.22.0), and none from an older service', async () => {
+    mockedAxios.get.mockResolvedValue({ status: 200, data: JSON.stringify({ version: '2.22.0' }), headers: {} });
+    const refused = (body: object) => {
+      mockedAxios.post.mockRejectedValueOnce({ response: { status: 409, data: JSON.stringify(body), headers: {} } });
+      return client
+        .provide({ producername: 'orders', openapi_yaml: 'spec', stability: 'snapshot' })
+        .catch((e: unknown) => e);
+    };
+
+    const ruled = (await refused({
+      error: 'breaking',
+      proposed_version: '2.0.0',
+      rule: 'breaking_without_major',
+    })) as VersionConflictError;
+    expect(ruled).toBeInstanceOf(VersionConflictError);
+    expect(ruled.rule).toBe('breaking_without_major');
+
+    const old = (await refused({ error: 'breaking', proposed_version: '2.0.0' })) as VersionConflictError;
+    expect(old.rule).toBeUndefined();
+    const odd = (await refused({ error: 'breaking', rule: 7 })) as VersionConflictError;
+    expect(odd.rule).toBeUndefined();
+  });
+
+  it('posts the compatibility report and reads its answer, null from an older service', async () => {
+    const report = { explanation: 'Compatible.', breaks: [], accepted: true, baseline: null };
+    mockedAxios.post.mockResolvedValueOnce({ status: 200, data: JSON.stringify(report), headers: {} });
+
+    const answer = await client.compatibilityReport({ producername: 'orders', content: 'a\r\nb', api_type: 'openapi' });
+
+    expect(answer).toEqual(report);
+    expect(nthCall(mockedAxios.post, 0)[0]).toBe('/compatibility-report');
+    expect(nthCall(mockedAxios.post, 0)[1]).toEqual({ producername: 'orders', content: 'a\nb', api_type: 'openapi' });
+
+    mockedAxios.post.mockRejectedValueOnce({ response: { status: 404, data: '', headers: {} } });
+    await expect(client.compatibilityReport({ producername: 'orders', content: 'x' })).resolves.toBeNull();
+  });
+
   it('should surface the server message and proposed_version on 409', async () => {
     mockedAxios.post.mockRejectedValue({
       response: {
