@@ -283,12 +283,67 @@ export interface RequireBundlePayload {
  */
 export class VersionConflictError extends Error {
   proposedVersion?: string;
+  /**
+   * The version rule that refused the provide (Sanshain Service 2.22.0):
+   * `immutable_ga`, `snapshot_on_ga`, `snapshot_owned` or
+   * `breaking_without_major`. Absent from an older service.
+   */
+  rule?: string;
 
-  constructor(message: string, proposedVersion?: string) {
+  constructor(message: string, proposedVersion?: string, rule?: string) {
     super(message);
     this.name = 'VersionConflictError';
     if (proposedVersion !== undefined) this.proposedVersion = proposedVersion;
+    if (rule !== undefined) this.rule = rule;
   }
+}
+
+/** The refusals after which the compatibility report says what breaks (sanjs-1014). */
+export const REPORTED_RULES: readonly string[] = ['breaking_without_major', 'immutable_ga'];
+
+/** `POST /compatibility-report` (Sanshain Service 2.22.0). */
+export interface CompatibilityReportRequest {
+  producername: string;
+  /** `openapi`, `asyncapi` or `proto`; the service defaults to `openapi`. */
+  api_type?: string;
+  /** The spec text a provide would send. */
+  content: string;
+  stability?: Stability;
+}
+
+/** One change that breaks a Consumer of the baseline. */
+export interface CompatibilityBreak {
+  kind: string;
+  location: string;
+  message: string;
+  operation?: { method: string; path: string };
+  component?: string;
+}
+
+/** For OpenAPI: how to keep a broken operation and put the change on a new path. */
+export interface CompatibilityProposal {
+  method: string;
+  path: string;
+  new_path?: string;
+  text: string;
+  yaml: string;
+}
+
+/** What the compatibility report answers: every change that breaks, and why. */
+export interface CompatibilityReport {
+  producername: string;
+  api_type: string;
+  version: string;
+  stability: string;
+  accepted: boolean;
+  rule?: string;
+  message?: string;
+  proposed_version?: string;
+  baseline: { version: string; stability: string } | null;
+  impact?: string;
+  explanation: string;
+  breaks: CompatibilityBreak[];
+  proposals?: CompatibilityProposal[];
 }
 
 /** 404 — the Producer, or the pinned version, does not exist on the server. */
@@ -391,6 +446,7 @@ const RELEASER_REFUSAL = "requires the 'releaser' role";
 interface ErrorBody {
   error?: string;
   proposed_version?: string;
+  rule?: string;
 }
 
 /** Whether a server version string is older than MAJOR.MINOR. */
@@ -489,6 +545,28 @@ export class SanshainClient {
     }
     const answer = parseServerJson(await this.decodeBody(response)) as { plan?: PlannedUpgrade[] };
     return answer.plan ?? [];
+  }
+
+  /**
+   * Sanshain Service 2.22.0's compatibility report: every change of the spec
+   * that breaks a Consumer, and why a provide would be refused. Records
+   * nothing. Null when the service has no compatibility report.
+   */
+  async compatibilityReport(request: CompatibilityReportRequest): Promise<CompatibilityReport | null> {
+    let response: AxiosResponse<unknown>;
+    try {
+      response = await this.axiosInstance.post<unknown>(
+        '/compatibility-report',
+        { ...request, content: normalizeLineEndings(request.content) },
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+      this.collectWarnings(response);
+    } catch (error) {
+      this.collectWarnings(failedResponse(error));
+      if (failedResponse(error)?.status === 404) return null;
+      throw await this.translateError(error);
+    }
+    return parseServerJson(await this.decodeBody(response)) as CompatibilityReport;
   }
 
   takeWarnings(): string[] {
@@ -641,7 +719,8 @@ export class SanshainClient {
     const serverMessage = textOr(errorBody.error, sanitize(bodyText));
 
     if (status === 409) {
-      return new VersionConflictError(serverMessage, errorBody.proposed_version);
+      const rule = typeof errorBody.rule === 'string' ? errorBody.rule : undefined;
+      return new VersionConflictError(serverMessage, errorBody.proposed_version, rule);
     }
     if (status === 404) {
       return new UnknownVersionError(

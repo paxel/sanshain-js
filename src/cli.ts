@@ -17,6 +17,9 @@ import {
 import {
   Annotation,
   CatalogPushResponse,
+  CompatibilityReport,
+  CompatibilityReportRequest,
+  REPORTED_RULES,
   SanshainClient,
   ProvideResponseBody,
   Stream,
@@ -182,6 +185,54 @@ function loadConfigFor(prefix: string): SanshainConfig | undefined {
  */
 function etagFor(cache: SanshainCache, key: string, outputFile: string): string | undefined {
   return fs.existsSync(outputFile) ? cache.getRequireEntry(key)?.etag : undefined;
+}
+
+/** The api_type the compatibility report takes for a provide's family: grpc is proto there. */
+function reportApiType(apiType: string): string {
+  return apiType === 'grpc' ? 'proto' : apiType;
+}
+
+/** Each line of a text from the service, made safe for the terminal. */
+function printLines(text: string): void {
+  for (const line of text.replace(/\r?\n$/, '').split(/\r?\n/)) {
+    console.log(printable(line));
+  }
+}
+
+/**
+ * Print a compatibility report: the explanation, each break as
+ * `<kind> <location>: <message>`, then each proposal's text and its YAML as sent.
+ */
+function printReport(report: CompatibilityReport): void {
+  // The answer is the service's JSON: a field its type promises may still be missing.
+  const answered: Partial<CompatibilityReport> = report;
+  if (answered.explanation !== undefined) printLines(answered.explanation);
+  for (const change of answered.breaks ?? []) {
+    console.log(printable(`${change.kind} ${change.location}: ${change.message}`));
+  }
+  for (const proposal of answered.proposals ?? []) {
+    printLines(proposal.text);
+    printLines(proposal.yaml);
+  }
+}
+
+/**
+ * Ask for the compatibility report and print it. False when the service has
+ * none (before 2.22.0): that is one warning line, and the caller goes on.
+ */
+async function printCompatibility(
+  client: SanshainClient,
+  url: string,
+  request: CompatibilityReportRequest,
+): Promise<boolean> {
+  const report = await client.compatibilityReport(request);
+  reportWarnings(client.takeWarnings(), false);
+  if (report === null) {
+    console.warn(`⚠ Sanshain ${displayUrl(url)} has no compatibility report (needs 2.22.0)`);
+    return false;
+  }
+  printReport(report);
+  return true;
 }
 
 /**
@@ -367,6 +418,20 @@ program
             }
           } catch (error) {
             if (error instanceof VersionConflictError) {
+              // What breaks, for the developer or agent who has to change the spec. The
+              // provide fails as before, whatever the report call comes to.
+              if (error.rule !== undefined && REPORTED_RULES.includes(error.rule)) {
+                try {
+                  await printCompatibility(client, url, {
+                    producername: config.serviceName,
+                    api_type: reportApiType(effectiveApiType),
+                    content,
+                    stability,
+                  });
+                } catch (reportError) {
+                  console.warn(`⚠ No compatibility report: ${messageOf(reportError)}`);
+                }
+              }
               const versionSlot =
                 effectiveApiType === 'proto' || effectiveApiType === 'grpc'
                   ? "the '// sanshain-version:' comment"
@@ -687,6 +752,66 @@ program
       console.log(`Sanshain: ${file} changed; review the diff and commit it.`);
     } catch (error) {
       console.error(`Error during upgrade: ${messageOf(error)}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('compatibility')
+  .description(
+    'Print what in the local API spec(s) breaks a Consumer, without providing — needs Sanshain Service 2.22.0',
+  )
+  .action(async () => {
+    try {
+      const globalOptions = program.opts<GlobalOptions>();
+      const config = loadConfigFor('Error during compatibility');
+      if (!config) return;
+      if (!config.serviceName) {
+        throw new Error('serviceName is required (in sanshain.yaml or via SANSHAIN_SERVICE_NAME)');
+      }
+
+      const specs: { file: string; apiType: string }[] = [];
+      for (const p of [...(config.provide ? [config.provide] : []), ...(config.provides ?? [])]) {
+        if (p.retired) continue;
+        if (p.file) specs.push({ file: p.file, apiType: textOr(p.apiType, 'openapi') });
+        if (p.openApiFile) specs.push({ file: p.openApiFile, apiType: 'openapi' });
+        if (p.asyncApiFile) specs.push({ file: p.asyncApiFile, apiType: 'asyncapi' });
+        if (p.protoFile) specs.push({ file: p.protoFile, apiType: 'proto' });
+      }
+      if (specs.length === 0) {
+        console.log('Sanshain: sanshain.yaml has no provide to check.');
+        return;
+      }
+
+      const url = textOr(globalOptions.url, config.sanshainUrl);
+      const token = textOr(globalOptions.token, process.env.SANSHAIN_TOKEN);
+      const stability = resolveStability(
+        globalOptions.ga,
+        config.autoGa === true,
+        streamDeclared(globalOptions.trunk, globalOptions.tag),
+      );
+      const client = new SanshainClient(url, token, globalOptions.insecure);
+      const baseDir = configBaseDir(globalOptions.config);
+      for (const spec of specs) {
+        const specPath = path.resolve(baseDir, spec.file);
+        let content: string;
+        try {
+          content = fs.readFileSync(specPath, 'utf8');
+        } catch (e) {
+          throw new Error(`Cannot read spec file ${specPath}: ${messageOf(e)}`, { cause: e });
+        }
+        console.log(`Compatibility of ${spec.apiType} ${config.serviceName} ${spec.file} (stability: ${stability}):`);
+        const reported = await printCompatibility(client, url, {
+          producername: config.serviceName,
+          api_type: reportApiType(spec.apiType),
+          content,
+          stability,
+        });
+        // A service without the report has it for no spec.
+        if (!reported) return;
+      }
+    } catch (error) {
+      console.error(`Error during compatibility: ${messageOf(error)}`);
       process.exit(1);
     }
   });
