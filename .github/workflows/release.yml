@@ -1,5 +1,10 @@
 # Release on tag: `git tag v2.7.1 && git push origin v2.7.1` produces everything.
 #
+# The tag goes on the head of the release branch's pull request once its checks are green, with
+# summer merged into the branch first; the pull request is merged after the release went
+# through. The gate judges such a commit by that open pull request's findings and summer's, and
+# requires every check summer's ruleset requires to have passed on it. A tag on summer works too.
+#
 #   version     - the tag names the version package.json carries
 #   gate        - paxel/gates release-gate.yml: no open alert or SonarQube Cloud finding that
 #                 is not accepted, no known vulnerability, no licence outside the allowlist,
@@ -51,10 +56,12 @@ jobs:
 
   gate:
     needs: version
-    uses: paxel/gates/.github/workflows/release-gate.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
+    uses: paxel/gates/.github/workflows/release-gate.yml@5933c5f4ec6466db19d5531f8fc34b34dbab698e # v1.6.1
     permissions:
       contents: read
       security-events: read
+      pull-requests: read
+      checks: read
     with:
       version: ${{ needs.version.outputs.version }}
     secrets:
@@ -90,7 +97,7 @@ jobs:
 
   provenance:
     needs: build
-    uses: paxel/gates/.github/workflows/provenance.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
+    uses: paxel/gates/.github/workflows/provenance.yml@5933c5f4ec6466db19d5531f8fc34b34dbab698e # v1.6.1
     permissions:
       contents: read
       id-token: write
