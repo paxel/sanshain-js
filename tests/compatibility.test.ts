@@ -179,10 +179,20 @@ describe('a refused provide', () => {
         content: SPEC,
         stability: 'snapshot',
       });
-      expect(run.out).toContain('1 change breaks Consumers of GA 1.0.0, but 1.1.0 keeps its major 1.');
-      expect(run.out).toContain("path_removed /orders: Path '/orders' was removed");
-      expect(run.out).toContain('Keep GET /orders deprecated and put the change on GET /v2/orders.');
-      expect(run.out).toContain('paths:\n  /orders:\n    get:\n      deprecated: true');
+      // On stderr, after the refusal: the two header lines, then the report.
+      const refusalAt = run.err.indexOf('Provide rejected by the version rules (409)');
+      const reportAt = run.err.indexOf(
+        'Compatibility of orders 1.1.0 (openapi, snapshot) from openapi.yaml: refused (breaking_without_major)\n' +
+          'Compared with 1.0.0 (ga), impact major\n' +
+          '1 change breaks Consumers of GA 1.0.0, but 1.1.0 keeps its major 1.\n' +
+          "path_removed /orders: Path '/orders' was removed\n" +
+          'Keep GET /orders deprecated and put the change on GET /v2/orders.\n' +
+          'paths:\n  /orders:\n    get:\n      deprecated: true',
+      );
+      expect(refusalAt).toBeGreaterThanOrEqual(0);
+      expect(reportAt).toBeGreaterThan(refusalAt);
+      expect(run.out).not.toContain('Compatibility of');
+      expect(run.out).not.toContain('path_removed');
     });
   }
 
@@ -210,8 +220,20 @@ describe('a refused provide', () => {
     });
 
     expect(run.exitCode).toBe(1);
-    expect(run.err).toContain('⚠ Sanshain http://localhost:3000 has no compatibility report (needs 2.22.0)');
-    expect(run.err).toContain('Provide rejected by the version rules (409)');
+    const warningAt = run.err.indexOf('⚠ Sanshain http://localhost:3000 has no compatibility report (needs 2.22.0)');
+    expect(warningAt).toBeGreaterThan(run.err.indexOf('Provide rejected by the version rules (409)'));
+  });
+
+  it('prints the report after the error under best effort too, and goes on', async () => {
+    const config = writeProject('bestEffort: true\n' + PROJECT);
+    const run = await runCli(['-c', config, 'provide'], (axios) => {
+      answering(axios, failing(refusal('breaking_without_major')), answer(REPORT));
+    });
+
+    expect(run.exitCode).toBeUndefined();
+    const reportAt = run.err.indexOf('Compatibility of orders 1.1.0 (openapi, snapshot) from openapi.yaml: refused');
+    expect(reportAt).toBeGreaterThan(run.err.indexOf('Error providing spec: Provide rejected'));
+    expect(run.err.indexOf('Continuing (best effort)')).toBeGreaterThan(reportAt);
   });
 
   it('keeps the refusal when the report call fails', async () => {
@@ -245,13 +267,14 @@ describe('a refused provide', () => {
 });
 
 describe('the compatibility command', () => {
-  it('prints the report without providing', async () => {
+  it('prints the report without providing, and exits 1 for a refused spec', async () => {
     const config = writeProject(PROJECT);
     const run = await runCli(['-c', config, 'compatibility'], (axios) => {
       answering(axios, failing(new Error('no provide expected')), answer(REPORT));
     });
 
-    expect(run.exitCode).toBeUndefined();
+    expect(run.exitCode).toBe(1);
+    expect(run.err).toContain('Error during compatibility: Sanshain would refuse openapi.yaml');
     expect(run.axios.post).toHaveBeenCalledTimes(1);
     expect(nthCall(run.axios.post, 0)[0]).toBe('/compatibility-report');
     expect(nthCall(run.axios.post, 0)[1]).toEqual({
@@ -260,9 +283,67 @@ describe('the compatibility command', () => {
       content: SPEC,
       stability: 'snapshot',
     });
-    expect(run.out).toContain('Compatibility of openapi orders openapi.yaml (stability: snapshot):');
-    expect(run.out).toContain("path_removed /orders: Path '/orders' was removed");
+    expect(run.out).toContain(
+      'Compatibility of orders 1.1.0 (openapi, snapshot) from openapi.yaml: refused (breaking_without_major)\n' +
+        'Compared with 1.0.0 (ga), impact major\n' +
+        '1 change breaks Consumers of GA 1.0.0, but 1.1.0 keeps its major 1.\n' +
+        "path_removed /orders: Path '/orders' was removed",
+    );
     expect(run.out).toContain('      deprecated: true');
+  });
+
+  it('reports every spec before it fails on a refused one', async () => {
+    const config = writeProject(
+      'sanshainUrl: http://localhost:3000\nserviceName: orders\nprovides:\n  - file: openapi.yaml\n  - file: other.yaml\n',
+      { 'openapi.yaml': SPEC, 'other.yaml': SPEC },
+    );
+    const accepted = { ...REPORT, accepted: true, rule: undefined, breaks: [], proposals: undefined };
+    const run = await runCli(['-c', config, 'compatibility'], (axios) => {
+      axios.post
+        .mockResolvedValueOnce({ status: 200, data: JSON.stringify(REPORT), headers: {} })
+        .mockResolvedValueOnce({ status: 200, data: JSON.stringify(accepted), headers: {} });
+    });
+
+    expect(run.exitCode).toBe(1);
+    expect(run.axios.post).toHaveBeenCalledTimes(2);
+    expect(run.out).toContain('from other.yaml: accepted');
+    expect(run.err).toContain('Sanshain would refuse openapi.yaml');
+    expect(run.err).not.toContain('other.yaml');
+  });
+
+  for (const [how, args, env] of [
+    ['--best-effort', ['--best-effort'], undefined],
+    ['SANSHAIN_BEST_EFFORT', [], 'true'],
+  ] as const) {
+    it(`warns and exits 0 for a refused spec with ${how}`, async () => {
+      if (env) process.env.SANSHAIN_BEST_EFFORT = env;
+      const config = writeProject(PROJECT);
+      const run = await runCli(['-c', config, ...args, 'compatibility'], (axios) => {
+        axios.post.mockResolvedValue({ status: 200, data: JSON.stringify(REPORT), headers: {} });
+      });
+
+      expect(run.exitCode).toBeUndefined();
+      expect(run.err).toBe('⚠ Sanshain would refuse openapi.yaml\nContinuing (best effort)');
+    });
+  }
+
+  it('leaves out the rule, the baseline and the impact the report does not have', async () => {
+    const config = writeProject(PROJECT);
+    const first = { ...REPORT, accepted: true, rule: undefined, baseline: null, impact: undefined, breaks: [] };
+    const run = await runCli(['-c', config, 'compatibility'], (axios) => {
+      axios.post.mockResolvedValue({ status: 200, data: JSON.stringify(first), headers: {} });
+    });
+    expect(run.exitCode).toBeUndefined();
+    expect(run.out).toContain(
+      'Compatibility of orders 1.1.0 (openapi, snapshot) from openapi.yaml: accepted\n1 change',
+    );
+    expect(run.out).not.toContain('Compared with');
+
+    const noImpact = { ...REPORT, rule: undefined, impact: undefined };
+    const refused = await runCli(['-c', config, 'compatibility'], (axios) => {
+      axios.post.mockResolvedValue({ status: 200, data: JSON.stringify(noImpact), headers: {} });
+    });
+    expect(refused.out).toContain('from openapi.yaml: refused\nCompared with 1.0.0 (ga)\n');
   });
 
   it('checks every spec of provides and skips a retired family', async () => {
@@ -279,7 +360,7 @@ describe('the compatibility command', () => {
     expect(run.exitCode).toBeUndefined();
     expect(run.axios.post).toHaveBeenCalledTimes(2);
     expect(nthCall(run.axios.post, 1)[1]).toMatchObject({ api_type: 'asyncapi' });
-    expect(run.out).toContain('Compatibility of asyncapi orders events.yaml (stability: snapshot):');
+    expect(run.out).toContain('from events.yaml: accepted');
   });
 
   it('warns once and exits 0 when the service has no report', async () => {
@@ -333,7 +414,11 @@ describe('the compatibility command', () => {
 
   it('skips a proposal field that is missing, and fails on an answer that is no report', async () => {
     const config = writeProject(PROJECT);
-    const partial = { ...REPORT, proposals: [{ method: 'GET', path: '/orders', yaml: 'paths: {}\n' }] };
+    const partial = {
+      ...REPORT,
+      accepted: true,
+      proposals: [{ method: 'GET', path: '/orders', yaml: 'paths: {}\n' }],
+    };
     const run = await runCli(['-c', config, 'compatibility'], (axios) => {
       axios.post.mockResolvedValue({ status: 200, data: JSON.stringify(partial), headers: {} });
     });

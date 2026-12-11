@@ -19,7 +19,6 @@ import {
   CatalogPushResponse,
   CompatibilityProposal,
   CompatibilityReport,
-  CompatibilityReportRequest,
   REPORTED_RULES,
   SanshainClient,
   ProvideResponseBody,
@@ -193,47 +192,64 @@ function reportApiType(apiType: string): string {
   return apiType === 'grpc' ? 'proto' : apiType;
 }
 
-/** Each line of a text from the service, made safe for the terminal. */
-function printLines(text: string): void {
-  for (const line of text.replace(/\r?\n$/, '').split(/\r?\n/)) {
-    console.log(printable(line));
-  }
+/** The lines of a text from the service, without the line break that ends it. */
+function linesOf(text: string): string[] {
+  return text.replace(/\r?\n$/, '').split(/\r?\n/);
+}
+
+/** The warning when the service has no compatibility report. */
+function noReportWarning(url: string): string {
+  return `⚠ Sanshain ${displayUrl(url)} has no compatibility report (needs 2.22.0)`;
 }
 
 /**
- * Print a compatibility report: the explanation, each break as
+ * A compatibility report as lines, each made safe for the terminal: two header lines (the
+ * verdict, then the baseline when there is one), the explanation, each break as
  * `<kind> <location>: <message>`, then each proposal's text and its YAML as sent.
  */
-function printReport(report: CompatibilityReport): void {
+function reportLines(report: CompatibilityReport, file: string): string[] {
   // The answer is the service's JSON: a field its type promises may still be missing.
   const answered: Partial<CompatibilityReport> = report;
-  if (answered.explanation !== undefined) printLines(answered.explanation);
+  const rule = answered.rule === undefined ? '' : ` (${answered.rule})`;
+  const verdict = answered.accepted === true ? 'accepted' : `refused${rule}`;
+  const lines = [
+    `Compatibility of ${String(answered.producername)} ${String(answered.version)} ` +
+      `(${String(answered.api_type)}, ${String(answered.stability)}) from ${file}: ${verdict}`,
+  ];
+  const baseline = answered.baseline;
+  if (baseline) {
+    const impact = answered.impact === undefined ? '' : `, impact ${answered.impact}`;
+    lines.push(`Compared with ${baseline.version} (${baseline.stability})${impact}`);
+  }
+  if (answered.explanation !== undefined) lines.push(...linesOf(answered.explanation));
   for (const change of answered.breaks ?? []) {
-    console.log(printable(`${change.kind} ${change.location}: ${change.message}`));
+    lines.push(`${change.kind} ${change.location}: ${change.message}`);
   }
   for (const proposal of (answered.proposals ?? []) as Partial<CompatibilityProposal>[]) {
-    if (proposal.text !== undefined) printLines(proposal.text);
-    if (proposal.yaml !== undefined) printLines(proposal.yaml);
+    if (proposal.text !== undefined) lines.push(...linesOf(proposal.text));
+    if (proposal.yaml !== undefined) lines.push(...linesOf(proposal.yaml));
   }
+  return lines.map(printable);
 }
 
 /**
- * Ask for the compatibility report and print it. False when the service has
- * none (before 2.22.0): that is one warning line, and the caller goes on.
+ * A provide refused by the version rules, with the compatibility report that is printed
+ * after its error, on stderr.
  */
-async function printCompatibility(
-  client: SanshainClient,
-  url: string,
-  request: CompatibilityReportRequest,
-): Promise<boolean> {
-  const report = await client.compatibilityReport(request);
-  reportWarnings(client.takeWarnings(), false);
-  if (report === null) {
-    console.warn(`⚠ Sanshain ${displayUrl(url)} has no compatibility report (needs 2.22.0)`);
-    return false;
+class RefusedProvide extends Error {
+  readonly report: string[];
+
+  constructor(message: string, report: string[], cause: unknown) {
+    super(message, { cause });
+    this.name = 'RefusedProvide';
+    this.report = report;
   }
-  printReport(report);
-  return true;
+}
+
+/** The compatibility report of a refused provide, after its error line. */
+function printRefusalReport(error: unknown): void {
+  if (!(error instanceof RefusedProvide)) return;
+  for (const line of error.report) console.error(line);
 }
 
 /**
@@ -351,6 +367,7 @@ program
         } catch (error) {
           if (!bestEffort || error instanceof StrictFailure) throw error;
           console.error(`Error providing spec: ${messageOf(error)}`);
+          printRefusalReport(error);
           console.warn('Continuing (best effort)');
           run.failed = true;
         }
@@ -421,17 +438,20 @@ program
             if (error instanceof VersionConflictError) {
               // What breaks, for the developer or agent who has to change the spec. The
               // provide fails as before, whatever the report call comes to.
+              const report: string[] = [];
               if (error.rule !== undefined && REPORTED_RULES.includes(error.rule)) {
                 try {
-                  await printCompatibility(client, url, {
+                  const answer = await client.compatibilityReport({
                     producername: config.serviceName,
                     api_type: reportApiType(effectiveApiType),
                     content,
                     stability,
                   });
+                  report.push(...(answer === null ? [noReportWarning(url)] : reportLines(answer, filePath)));
                 } catch (reportError) {
-                  console.warn(`⚠ No compatibility report: ${messageOf(reportError)}`);
+                  report.push(`⚠ No compatibility report: ${messageOf(reportError)}`);
                 }
+                report.unshift(...client.takeWarnings().map((warning) => `⚠ ${warning}`));
               }
               const versionSlot =
                 effectiveApiType === 'proto' || effectiveApiType === 'grpc'
@@ -441,7 +461,7 @@ program
               if (error.proposedVersion) {
                 message += `\nPublish as ${error.proposedVersion} — update ${versionSlot} in ${filePath}`;
               }
-              throw new Error(message, { cause: error });
+              throw new RefusedProvide(message, report, error);
             }
             throw error;
           }
@@ -512,6 +532,7 @@ program
       }
     } catch (error) {
       console.error(error instanceof StrictFailure ? error.message : `Error providing spec: ${messageOf(error)}`);
+      printRefusalReport(error);
       if (!bestEffort || error instanceof StrictFailure) {
         process.exit(1);
       } else {
@@ -793,6 +814,7 @@ program
       );
       const client = new SanshainClient(url, token, globalOptions.insecure);
       const baseDir = configBaseDir(globalOptions.config);
+      const refused: string[] = [];
       for (const spec of specs) {
         const specPath = path.resolve(baseDir, spec.file);
         let content: string;
@@ -801,15 +823,27 @@ program
         } catch (e) {
           throw new Error(`Cannot read spec file ${specPath}: ${messageOf(e)}`, { cause: e });
         }
-        console.log(`Compatibility of ${spec.apiType} ${config.serviceName} ${spec.file} (stability: ${stability}):`);
-        const reported = await printCompatibility(client, url, {
+        const report = await client.compatibilityReport({
           producername: config.serviceName,
           api_type: reportApiType(spec.apiType),
           content,
           stability,
         });
+        reportWarnings(client.takeWarnings(), false);
         // A service without the report has it for no spec.
-        if (!reported) return;
+        if (report === null) {
+          console.warn(noReportWarning(url));
+          break;
+        }
+        for (const line of reportLines(report, spec.file)) console.log(line);
+        if (!report.accepted) refused.push(spec.file);
+      }
+      // Every spec is reported first; then a refusal fails the command, unless best effort.
+      if (refused.length > 0) {
+        const message = `Sanshain would refuse ${refused.join(', ')}`;
+        if (!globalOptions.bestEffort && !envFlag('SANSHAIN_BEST_EFFORT')) throw new Error(message);
+        console.warn(`⚠ ${message}`);
+        console.warn('Continuing (best effort)');
       }
     } catch (error) {
       console.error(`Error during compatibility: ${messageOf(error)}`);
