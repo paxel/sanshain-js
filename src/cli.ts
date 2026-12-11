@@ -17,6 +17,7 @@ import {
 import {
   Annotation,
   CatalogPushResponse,
+  CompatibilityProposal,
   CompatibilityReport,
   CompatibilityReportRequest,
   REPORTED_RULES,
@@ -210,9 +211,9 @@ function printReport(report: CompatibilityReport): void {
   for (const change of answered.breaks ?? []) {
     console.log(printable(`${change.kind} ${change.location}: ${change.message}`));
   }
-  for (const proposal of answered.proposals ?? []) {
-    printLines(proposal.text);
-    printLines(proposal.yaml);
+  for (const proposal of (answered.proposals ?? []) as Partial<CompatibilityProposal>[]) {
+    if (proposal.text !== undefined) printLines(proposal.text);
+    if (proposal.yaml !== undefined) printLines(proposal.yaml);
   }
 }
 

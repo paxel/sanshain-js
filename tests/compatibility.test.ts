@@ -331,6 +331,22 @@ describe('the compatibility command', () => {
     expect(run.axios.post).not.toHaveBeenCalled();
   });
 
+  it('skips a proposal field that is missing, and fails on an answer that is no report', async () => {
+    const config = writeProject(PROJECT);
+    const partial = { ...REPORT, proposals: [{ method: 'GET', path: '/orders', yaml: 'paths: {}\n' }] };
+    const run = await runCli(['-c', config, 'compatibility'], (axios) => {
+      axios.post.mockResolvedValue({ status: 200, data: JSON.stringify(partial), headers: {} });
+    });
+    expect(run.exitCode).toBeUndefined();
+    expect(run.out).toContain('paths: {}');
+
+    const empty = await runCli(['-c', config, 'compatibility'], (axios) => {
+      axios.post.mockResolvedValue({ status: 200, data: 'null', headers: {} });
+    });
+    expect(empty.exitCode).toBe(1);
+    expect(empty.err).toContain('Sanshain answered no compatibility report');
+  });
+
   it('prints control characters of the service as ?', async () => {
     const config = writeProject(PROJECT);
     const forged = {

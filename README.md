@@ -48,6 +48,7 @@ npx sanshain provide          # snapshot (the default)
 npx sanshain provide --ga     # immutable GA, from the release pipeline
 npx sanshain require          # writes src/generated/auth/auth-service.yaml
 npx sanshain upgrade          # moves the pins in sanshain.yaml; review the diff, commit it
+npx sanshain compatibility    # prints what in the local specs breaks a Consumer, without providing
 ```
 
 A require of two or more endpoints writes `auth-service_bundle.yaml` instead; an entry's `outputFile: auth.yaml` names the file inside `outputDirectory` itself, so adding an endpoint does not rename it.

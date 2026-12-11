@@ -568,7 +568,12 @@ export class SanshainClient {
     }
     // Not parseServerJson: the explanation, the proposals' text and their YAML keep their line
     // breaks, so the texts come as sent and the printer makes each line safe.
-    return JSON.parse(await this.decodeBody(response)) as CompatibilityReport;
+    const body = await this.decodeBody(response);
+    const report: unknown = JSON.parse(body);
+    if (report === null || typeof report !== 'object') {
+      throw new Error(`Sanshain answered no compatibility report: ${sanitize(body)}`);
+    }
+    return report as CompatibilityReport;
   }
 
   takeWarnings(): string[] {
