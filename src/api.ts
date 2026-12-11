@@ -566,7 +566,9 @@ export class SanshainClient {
       if (failedResponse(error)?.status === 404) return null;
       throw await this.translateError(error);
     }
-    return parseServerJson(await this.decodeBody(response)) as CompatibilityReport;
+    // Not parseServerJson: the explanation, the proposals' text and their YAML keep their line
+    // breaks, so the texts come as sent and the printer makes each line safe.
+    return JSON.parse(await this.decodeBody(response)) as CompatibilityReport;
   }
 
   takeWarnings(): string[] {
