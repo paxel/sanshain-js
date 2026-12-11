@@ -3,6 +3,11 @@
 This file contains historical changelog entries for sanshain-js.
 For recent changes, see [CHANGELOG.md](CHANGELOG.md).
 
+## [2.10.1] - 2026-12-09
+
+### Fixed
+- The GitHub Action runs `sanshain@2.10.0`; before, it ran 2.8.0.
+
 ## [2.10.0] - 2026-12-08
 
 ### Added
