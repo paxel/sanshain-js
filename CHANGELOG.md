@@ -5,10 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 
-## [2.11.1]
+## [2.11.2]
 
 ### Fixed
-- `sanshain compatibility` honours `bestEffort: true` in sanshain.yaml, as provide does; before, only `--best-effort` and `SANSHAIN_BEST_EFFORT` turned a refused report into a warning ([sanjs-1016](https://github.com/paxel/sanshain-js/issues/41)).
+- The GitHub Action runs `sanshain@2.11.1`, and its `command` input names `compatibility`; before, it ran 2.10.0.
 
 ---
 
