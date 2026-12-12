@@ -841,7 +841,8 @@ program
       // Every spec is reported first; then a refusal fails the command, unless best effort.
       if (refused.length > 0) {
         const message = `Sanshain would refuse ${refused.join(', ')}`;
-        if (!globalOptions.bestEffort && !envFlag('SANSHAIN_BEST_EFFORT')) throw new Error(message);
+        const bestEffort = Boolean(config.bestEffort) || globalOptions.bestEffort || envFlag('SANSHAIN_BEST_EFFORT');
+        if (!bestEffort) throw new Error(message);
         console.warn(`⚠ ${message}`);
         console.warn('Continuing (best effort)');
       }
