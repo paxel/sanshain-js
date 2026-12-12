@@ -3,6 +3,11 @@
 This file contains historical changelog entries for sanshain-js.
 For recent changes, see [CHANGELOG.md](CHANGELOG.md).
 
+## [2.11.1] - 2026-12-12
+
+### Fixed
+- `sanshain compatibility` honours `bestEffort: true` in sanshain.yaml, as provide does; before, only `--best-effort` and `SANSHAIN_BEST_EFFORT` turned a refused report into a warning ([sanjs-1016](https://github.com/paxel/sanshain-js/issues/41)).
+
 ## [2.11.0] - 2026-12-11
 
 ### Added
