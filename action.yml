@@ -3,7 +3,7 @@ description: 'Manage OpenAPI specs with Sanshain Service (Provide/Require)'
 author: 'Patrick Zimmer'
 inputs:
   command:
-    description: 'The command to execute: provide, require or catalog (catalog pushes the catalogInfo file and needs Sanshain Service 2.4.0)'
+    description: 'The command to execute: provide, require, catalog or compatibility (catalog pushes the catalogInfo file and needs Sanshain Service 2.4.0; compatibility prints what in the local specs breaks a Consumer, without providing, and needs Sanshain Service 2.22.0)'
     required: true
   token:
     description: 'Sanshain API token (optional if set via SANSHAIN_TOKEN secret)'
@@ -55,4 +55,4 @@ runs:
       # No install scripts run while npx fetches it and its dependencies.
       run: |
         set -f
-        npx --yes --ignore-scripts sanshain@2.10.0 $SANSHAIN_ACTION_COMMAND
+        npx --yes --ignore-scripts sanshain@2.11.1 $SANSHAIN_ACTION_COMMAND
