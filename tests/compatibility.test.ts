@@ -327,6 +327,27 @@ describe('the compatibility command', () => {
     });
   }
 
+  it('warns and exits 0 for a refused spec with bestEffort: true in sanshain.yaml', async () => {
+    const config = writeProject('bestEffort: true\n' + PROJECT);
+    const run = await runCli(['-c', config, 'compatibility'], (axios) => {
+      axios.post.mockResolvedValue({ status: 200, data: JSON.stringify(REPORT), headers: {} });
+    });
+
+    expect(run.exitCode).toBeUndefined();
+    expect(run.err).toBe('⚠ Sanshain would refuse openapi.yaml\nContinuing (best effort)');
+  });
+
+  it('fails a refused spec when SANSHAIN_BEST_EFFORT=false overrides bestEffort: true', async () => {
+    process.env.SANSHAIN_BEST_EFFORT = 'false';
+    const config = writeProject('bestEffort: true\n' + PROJECT);
+    const run = await runCli(['-c', config, 'compatibility'], (axios) => {
+      axios.post.mockResolvedValue({ status: 200, data: JSON.stringify(REPORT), headers: {} });
+    });
+
+    expect(run.exitCode).toBe(1);
+    expect(run.err).toContain('Error during compatibility: Sanshain would refuse openapi.yaml');
+  });
+
   it('leaves out the rule, the baseline and the impact the report does not have', async () => {
     const config = writeProject(PROJECT);
     const first = { ...REPORT, accepted: true, rule: undefined, baseline: null, impact: undefined, breaks: [] };
