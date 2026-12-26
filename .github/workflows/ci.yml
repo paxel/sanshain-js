@@ -22,11 +22,11 @@ jobs:
   # Known vulnerabilities and licences of every dependency: osv-scanner decided by gates'
   # osv_gate.py. What is accepted stands in osv-scanner.toml.
   vulns:
-    uses: paxel/gates/.github/workflows/vulns.yml@88697f427610f1c7c74d8842666aec8960d4f3fe # gates#108, before v1.8.0
+    uses: paxel/gates/.github/workflows/vulns.yml@88697f427610f1c7c74d8842666aec8960d4f3fe # v1.8.0
 
   # On the Node line .nvmrc pins, the newest LTS.
   ts:
-    uses: paxel/gates/.github/workflows/ts.yml@88697f427610f1c7c74d8842666aec8960d4f3fe # gates#108, before v1.8.0
+    uses: paxel/gates/.github/workflows/ts.yml@88697f427610f1c7c74d8842666aec8960d4f3fe # v1.8.0
 
   # `engines` in package.json promises Node 22.12 and later, so the package is built and
   # tested on that floor and on the LTS line between it and the pinned one, not just declared.
@@ -52,7 +52,7 @@ jobs:
 
   sonar:
     needs: ts
-    uses: paxel/gates/.github/workflows/sonar.yml@88697f427610f1c7c74d8842666aec8960d4f3fe # gates#108, before v1.8.0
+    uses: paxel/gates/.github/workflows/sonar.yml@88697f427610f1c7c74d8842666aec8960d4f3fe # v1.8.0
     permissions:
       contents: read
       id-token: write
